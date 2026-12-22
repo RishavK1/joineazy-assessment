@@ -2,7 +2,9 @@
 
 A role-based application for student groups and assignment submission tracking, built with React, Tailwind CSS, Express, PostgreSQL and JWT authentication.
 
-**Live app:** To be added after deployment.
+**Live app:** https://joineazy-assessment.vercel.app
+
+**API:** https://joineazy-api-six.vercel.app/api/v1
 
 ![Student overview with demo data](frontend/public/screenshot-student-overview.png)
 
@@ -247,5 +249,6 @@ Code is separated into `frontend/` and `backend/`, with feature modules for auth
 
 For Vercel, use `frontend` as the root, `npm run build` as the build command and `dist` as the output directory. Set `VITE_API_URL=https://<api-host>/api/v1`. SPA rewrites are included for Vercel and Netlify.
 
-For the API, deploy `backend/Dockerfile` with `DATABASE_URL`, `JWT_SECRET`, `NODE_ENV=production`, the appropriate database TLS setting and `CORS_ORIGINS=https://<frontend-host>`. Set `TRUST_PROXY` to match the hosting proxy configuration. Migrations run on startup.
+The live API runs on Vercel using `backend/app.mjs`, with PostgreSQL hosted on Neon's free plan. The frontend and API are separate Vercel projects with root directories `frontend` and `backend`. Run database migrations before deploying the Vercel API.
 
+For a Docker deployment instead, use `backend/Dockerfile` with `DATABASE_URL`, `JWT_SECRET`, `NODE_ENV=production`, the appropriate database TLS setting and `CORS_ORIGINS=https://<frontend-host>`. Set `TRUST_PROXY` to match the hosting proxy configuration. The Docker server runs migrations on startup.
