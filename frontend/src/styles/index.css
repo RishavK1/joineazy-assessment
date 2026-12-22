@@ -1,0 +1,314 @@
+@import 'tailwindcss';
+
+@theme {
+  /* Reset Tailwind's default palette so only the documented JASS tokens exist. */
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-inherit: inherit;
+
+  --color-canvas: #f4f6fa;
+  --color-surface: #ffffff;
+  --color-inset: #eceff6;
+  --color-border: #d4dae5;
+  --color-border-strong: #76859b;
+  --color-ink: #111a2c;
+  --color-muted: #48566b;
+  --color-subtle: #5f6c80;
+  --color-primary: #25418a;
+  --color-primary-hover: #1c3372;
+  --color-primary-active: #152858;
+  --color-primary-tint: #e7ecf9;
+  --color-on-primary: #ffffff;
+  --color-success-text: #1c6a45;
+  --color-success-tint: #e3f2ea;
+  --color-warning-text: #8a5600;
+  --color-warning-tint: #fcf1d6;
+  --color-danger-text: #a3322b;
+  --color-danger-tint: #fbeae8;
+  --color-danger-solid: #a3322b;
+  --color-danger-hover: #8a2721;
+  --color-on-danger: #ffffff;
+
+  --font-display: 'Newsreader Variable', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Instrument Sans Variable', 'Helvetica Neue', Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
+
+  --shadow-overlay: 0 4px 12px rgba(17, 26, 44, 0.08);
+  --shadow-dialog: 0 16px 40px rgba(17, 26, 44, 0.16);
+  --shadow-toast: 0 4px 16px rgba(17, 26, 44, 0.1);
+
+  --ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+
+  --breakpoint-xs: 400px;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    caret-color: var(--color-primary);
+    accent-color: var(--color-primary);
+    scrollbar-color: var(--color-border-strong) transparent;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap: balance;
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+  }
+
+  h1,
+  h2 {
+    letter-spacing: -0.02em;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled),
+  summary,
+  label[for] {
+    cursor: pointer;
+  }
+
+  input:not([type='checkbox']):not([type='radio']),
+  textarea {
+    cursor: text;
+  }
+
+  button:disabled,
+  input:disabled,
+  select:disabled,
+  textarea:disabled {
+    cursor: not-allowed;
+  }
+
+  main,
+  fieldset {
+    min-width: 0;
+  }
+
+  ::selection {
+    background-color: var(--color-primary-tint);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+
+  * {
+    scrollbar-width: thin;
+  }
+}
+
+@layer components {
+  .action-link,
+  .action-link:hover,
+  .action-link:focus-visible {
+    text-decoration: none;
+  }
+
+  .record-list {
+    overflow: hidden;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface);
+  }
+
+  .register-row {
+    transition: background-color 120ms var(--ease-standard);
+  }
+
+  .register-heading {
+    border-bottom: 1px solid var(--color-border);
+    background: var(--color-inset);
+    color: var(--color-muted);
+    font-size: 14px;
+    font-weight: 500;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .register-row:hover {
+      background-color: var(--color-canvas);
+    }
+  }
+}
+
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .prose-measure {
+    max-width: 65ch;
+    overflow-wrap: anywhere;
+  }
+
+  /* Keep touch controls usable without overlapping neighbouring hit areas. */
+  @media (pointer: coarse) {
+    .touch-target {
+      min-width: 44px;
+      min-height: 44px;
+    }
+  }
+}
+
+/* Radix Dialog enter and exit feedback. */
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes dialog-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+}
+
+.dialog-overlay[data-state='open'] {
+  animation: overlay-in 180ms var(--ease-enter) both;
+}
+
+.dialog-overlay[data-state='closed'] {
+  animation: overlay-out 120ms var(--ease-standard) both;
+}
+
+.dialog-content[data-state='open'] {
+  animation: dialog-in 180ms var(--ease-enter) both;
+}
+
+.dialog-content[data-state='closed'] {
+  animation: dialog-out 120ms var(--ease-standard) both;
+}
+
+/* Toast entry feedback. */
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.toast-item {
+  animation: toast-in 180ms var(--ease-enter) both;
+}
+
+/* The one authored moment: the confirmation stamp. */
+@keyframes stamp-in {
+  from {
+    opacity: 0;
+    transform: rotate(-8deg) scale(1.15);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(-8deg) scale(1);
+  }
+}
+
+.stamp-ring {
+  width: 104px;
+  height: 104px;
+}
+
+.stamp {
+  transform: rotate(-8deg);
+}
+
+.stamp-enter {
+  animation: stamp-in 260ms var(--ease-enter) both;
+}
+
+@keyframes chevron-open {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(180deg);
+  }
+}
+
+.chevron-open {
+  transform: rotate(180deg);
+  transition: transform 120ms var(--ease-standard);
+}
+
+.chevron-closed {
+  transform: rotate(0deg);
+  transition: transform 120ms var(--ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .dialog-overlay[data-state='open'],
+  .toast-item,
+  .stamp-enter,
+  .dialog-content[data-state='open'] {
+    animation: overlay-in 120ms linear both !important;
+  }
+}
