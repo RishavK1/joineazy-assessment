@@ -249,4 +249,3 @@ For Vercel, use `frontend` as the root, `npm run build` as the build command and
 
 For the API, deploy `backend/Dockerfile` with `DATABASE_URL`, `JWT_SECRET`, `NODE_ENV=production`, the appropriate database TLS setting and `CORS_ORIGINS=https://<frontend-host>`. Set `TRUST_PROXY` to match the hosting proxy configuration. Migrations run on startup.
 
-**Verification status:** local tests, typechecks, lint, formatting and production builds pass. Docker cold-start verification is pending because the Docker daemon was unavailable. The frontend build currently reports a bundle-size warning.
