@@ -1,4 +1,4 @@
-import { ELIGIBLE_PAIRS_CTE } from '../../db/eligibility.js';
+import { ACKNOWLEDGED_PAIRS_CTE, ACKNOWLEDGEMENT_CTES } from '../../db/eligibility.js';
 import type { Queryable } from '../../db/query.js';
 import {
   completionPct,
@@ -9,7 +9,14 @@ import {
   type StudentAssignmentStatus,
   type Timeliness,
 } from '../../lib/progress.js';
+import type { SubmissionType } from '../assignments/assignments.schemas.js';
 import type { StudentProgressStatus, StudentsQuery } from './analytics.schemas.js';
+
+export interface CourseRef {
+  id: string;
+  code: string;
+  title: string;
+}
 
 /* ------------------------------------------------------------------ */
 /* Overview                                                            */
@@ -17,6 +24,7 @@ import type { StudentProgressStatus, StudentsQuery } from './analytics.schemas.j
 
 export interface AdminOverview {
   counts: {
+    courses: number;
     students: number;
     groups: number;
     assignments: number;
@@ -26,6 +34,7 @@ export interface AdminOverview {
   dueSoon: Array<{
     id: string;
     title: string;
+    course: CourseRef;
     dueDate: string;
     pendingCount: number;
     eligibleCount: number;
@@ -33,115 +42,156 @@ export interface AdminOverview {
   attentionGroups: Array<{
     id: string;
     name: string;
+    courseCode: string;
     memberCount: number;
     pendingCount: number;
     overduePendingCount: number;
   }>;
   recentConfirmations: Array<{
     submissionId: string;
-    studentName: string;
+    actorName: string;
+    groupLabel: string | null;
     assignmentId: string;
     assignmentTitle: string;
+    courseCode: string;
     confirmedAt: string;
     timeliness: Timeliness;
   }>;
 }
 
-export async function getAdminOverview(db: Queryable): Promise<AdminOverview> {
+export async function getAdminOverview(db: Queryable, professorId: string): Promise<AdminOverview> {
   const [countsResult, completionResult, dueSoonResult, attentionResult, recentResult] =
     await Promise.all([
       db.query<{
+        courses: number;
         students: number;
         groups: number;
         assignments: number;
         active_assignments: number;
       }>(
         `SELECT
-           (SELECT count(*)::int FROM users WHERE role = 'student') AS students,
-           (SELECT count(*)::int FROM groups) AS groups,
-           (SELECT count(*)::int FROM assignments) AS assignments,
-           (SELECT count(*)::int FROM assignments WHERE due_date > now()) AS active_assignments`,
+           (SELECT count(*)::int FROM courses WHERE professor_id = $1) AS courses,
+           (SELECT count(DISTINCT ce.student_id)::int
+              FROM course_enrollments ce
+              JOIN courses c ON c.id = ce.course_id
+             WHERE c.professor_id = $1) AS students,
+           (SELECT count(*)::int
+              FROM groups g JOIN courses c ON c.id = g.course_id
+             WHERE c.professor_id = $1) AS groups,
+           (SELECT count(*)::int
+              FROM assignments a JOIN courses c ON c.id = a.course_id
+             WHERE c.professor_id = $1) AS assignments,
+           (SELECT count(*)::int
+              FROM assignments a JOIN courses c ON c.id = a.course_id
+             WHERE c.professor_id = $1 AND a.due_date > now()) AS active_assignments`,
+        [professorId],
       ),
       db.query<{ expected: number; confirmed: number }>(
-        `WITH ${ELIGIBLE_PAIRS_CTE}
+        `WITH ${ACKNOWLEDGEMENT_CTES}
          SELECT count(e.student_id)::int AS expected,
-                count(s.id)::int AS confirmed
+                count(ap.assignment_id)::int AS confirmed
          FROM assignments a
+         JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
          LEFT JOIN eligible_pairs e ON e.assignment_id = a.id
-         LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = e.student_id`,
+         LEFT JOIN acknowledged_pairs ap
+           ON ap.assignment_id = a.id AND ap.student_id = e.student_id`,
+        [professorId],
       ),
       db.query<{
         id: string;
         title: string;
+        course_id: string;
+        course_code: string;
+        course_title: string;
         due_date: Date;
         pending_count: number;
         eligible_count: number;
       }>(
-        `WITH ${ELIGIBLE_PAIRS_CTE}
-         SELECT a.id, a.title, a.due_date,
-                (count(e.student_id) - count(s.id))::int AS pending_count,
-                count(e.student_id)::int AS eligible_count
+        `WITH ${ACKNOWLEDGED_PAIRS_CTE}
+         SELECT a.id, a.title, c.id AS course_id, c.code AS course_code, c.title AS course_title,
+                a.due_date,
+                count(ce.student_id) FILTER (WHERE ap.assignment_id IS NULL)::int AS pending_count,
+                count(*)::int AS eligible_count
          FROM assignments a
-         LEFT JOIN eligible_pairs e ON e.assignment_id = a.id
-         LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = e.student_id
+         JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
+         JOIN course_enrollments ce ON ce.course_id = a.course_id
+         LEFT JOIN acknowledged_pairs ap
+           ON ap.assignment_id = a.id AND ap.student_id = ce.student_id
          WHERE a.due_date > now() AND a.due_date <= now() + interval '48 hours'
-         GROUP BY a.id
+         GROUP BY a.id, c.id
          ORDER BY a.due_date ASC, a.id ASC`,
+        [professorId],
       ),
       db.query<{
         id: string;
         name: string;
+        course_code: string;
         member_count: number;
         pending_count: number;
         overdue_pending_count: number;
       }>(
-        `WITH attention_assignments AS (
-           SELECT a.id, a.due_date, a.target_type
+        `WITH ${ACKNOWLEDGED_PAIRS_CTE},
+         scoped AS (
+           SELECT a.id AS assignment_id, a.course_id, a.due_date, ce.student_id
            FROM assignments a
+           JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
+           JOIN course_enrollments ce ON ce.course_id = a.course_id
            WHERE a.due_date <= now() + interval '48 hours'
-         ),
-         attention_pairs AS (
-           SELECT gm.group_id, gm.student_id, aa.id AS assignment_id, aa.due_date
-           FROM attention_assignments aa
-           JOIN groups g ON
-             aa.target_type = 'all'
-             OR EXISTS (
-               SELECT 1 FROM assignment_groups ag
-               WHERE ag.assignment_id = aa.id AND ag.group_id = g.id
-             )
-           JOIN group_members gm ON gm.group_id = g.id
          )
-         SELECT g.id, g.name,
+         SELECT g.id, g.name, c.code AS course_code,
                 (SELECT count(*)::int FROM group_members m WHERE m.group_id = g.id) AS member_count,
-                count(p.student_id) FILTER (WHERE s.id IS NULL)::int AS pending_count,
-                count(p.student_id) FILTER (
-                  WHERE s.id IS NULL AND p.due_date <= now()
+                count(s.assignment_id) FILTER (WHERE ap.assignment_id IS NULL)::int AS pending_count,
+                count(s.assignment_id) FILTER (
+                  WHERE ap.assignment_id IS NULL AND s.due_date <= now()
                 )::int AS overdue_pending_count
-         FROM attention_pairs p
-         JOIN groups g ON g.id = p.group_id
-         LEFT JOIN submissions s
-           ON s.assignment_id = p.assignment_id AND s.student_id = p.student_id
-         GROUP BY g.id
-         HAVING count(p.student_id) FILTER (WHERE s.id IS NULL) > 0
+         FROM scoped s
+         JOIN group_members gm ON gm.student_id = s.student_id AND gm.course_id = s.course_id
+         JOIN groups g ON g.id = gm.group_id
+         JOIN courses c ON c.id = g.course_id
+         LEFT JOIN acknowledged_pairs ap
+           ON ap.assignment_id = s.assignment_id AND ap.student_id = s.student_id
+         GROUP BY g.id, c.code
+         HAVING count(s.assignment_id) FILTER (WHERE ap.assignment_id IS NULL) > 0
          ORDER BY overdue_pending_count DESC, pending_count DESC, lower(g.name) ASC, g.id ASC
          LIMIT 5`,
+        [professorId],
       ),
       db.query<{
         submission_id: string;
-        student_name: string;
+        actor_name: string;
+        group_label: string | null;
         assignment_id: string;
         assignment_title: string;
+        course_code: string;
         confirmed_at: Date;
         is_late: boolean;
       }>(
-        `SELECT s.id AS submission_id, u.full_name AS student_name,
-                a.id AS assignment_id, a.title AS assignment_title,
-                s.confirmed_at, (s.confirmed_at > a.due_date) AS is_late
-         FROM submissions s
-         JOIN users u ON u.id = s.student_id
-         JOIN assignments a ON a.id = s.assignment_id
-         ORDER BY s.confirmed_at DESC, s.id DESC
+        `SELECT activity.submission_id, activity.actor_name, activity.group_label,
+                activity.assignment_id, activity.assignment_title, activity.course_code,
+                activity.confirmed_at, (activity.confirmed_at > activity.due_date) AS is_late
+         FROM (
+           SELECT s.id::text AS submission_id, u.full_name AS actor_name,
+                  NULL::text AS group_label,
+                  a.id AS assignment_id, a.title AS assignment_title, c.code AS course_code,
+                  s.confirmed_at, a.due_date
+           FROM submissions s
+           JOIN assignments a ON a.id = s.assignment_id
+           JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
+           JOIN users u ON u.id = s.student_id
+           UNION ALL
+           SELECT ga.assignment_id::text || ':' || ga.group_id::text AS submission_id,
+                  u.full_name AS actor_name, g.name AS group_label,
+                  a.id AS assignment_id, a.title AS assignment_title, c.code AS course_code,
+                  ga.acknowledged_at AS confirmed_at, a.due_date
+           FROM group_acknowledgements ga
+           JOIN assignments a ON a.id = ga.assignment_id
+           JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
+           JOIN groups g ON g.id = ga.group_id
+           JOIN users u ON u.id = ga.acknowledged_by
+         ) activity
+         ORDER BY activity.confirmed_at DESC, activity.submission_id DESC
          LIMIT 6`,
+        [professorId],
       ),
     ]);
 
@@ -150,6 +200,7 @@ export async function getAdminOverview(db: Queryable): Promise<AdminOverview> {
 
   return {
     counts: {
+      courses: counts.courses,
       students: counts.students,
       groups: counts.groups,
       assignments: counts.assignments,
@@ -163,6 +214,7 @@ export async function getAdminOverview(db: Queryable): Promise<AdminOverview> {
     dueSoon: dueSoonResult.rows.map((row) => ({
       id: row.id,
       title: row.title,
+      course: { id: row.course_id, code: row.course_code, title: row.course_title },
       dueDate: row.due_date.toISOString(),
       pendingCount: row.pending_count,
       eligibleCount: row.eligible_count,
@@ -170,15 +222,18 @@ export async function getAdminOverview(db: Queryable): Promise<AdminOverview> {
     attentionGroups: attentionResult.rows.map((row) => ({
       id: row.id,
       name: row.name,
+      courseCode: row.course_code,
       memberCount: row.member_count,
       pendingCount: row.pending_count,
       overduePendingCount: row.overdue_pending_count,
     })),
     recentConfirmations: recentResult.rows.map((row) => ({
       submissionId: row.submission_id,
-      studentName: row.student_name,
+      actorName: row.actor_name,
+      groupLabel: row.group_label,
       assignmentId: row.assignment_id,
       assignmentTitle: row.assignment_title,
+      courseCode: row.course_code,
       confirmedAt: row.confirmed_at.toISOString(),
       timeliness: row.is_late ? 'late' : 'on_time',
     })),
@@ -194,15 +249,16 @@ export interface AdminGroupMember {
   fullName: string;
   email: string;
   studentCode: string | null;
+  isLeader: boolean;
 }
 
 export interface AdminGroupListItem {
   id: string;
   name: string;
-  ownerName: string;
+  course: CourseRef;
+  leaderName: string;
   memberCount: number;
   createdAt: string;
-  targetedAssignmentCount: number;
   expectedConfirmations: number;
   confirmedCount: number;
   pendingCount: number;
@@ -211,39 +267,55 @@ export interface AdminGroupListItem {
   members: AdminGroupMember[];
 }
 
-export async function listAdminGroups(db: Queryable): Promise<AdminGroupListItem[]> {
+export async function listAdminGroups(
+  db: Queryable,
+  professorId: string,
+  courseId: string | null = null,
+): Promise<AdminGroupListItem[]> {
   const [result, membersResult] = await Promise.all([
     db.query<{
       id: string;
       name: string;
-      owner_name: string;
+      course_id: string;
+      course_code: string;
+      course_title: string;
+      leader_name: string;
       member_count: number;
       created_at: Date;
-      targeted_assignment_count: number;
       expected_confirmations: number;
       confirmed_count: number;
       pending_count: number;
       overdue_pending_count: number;
     }>(
-      `WITH ${ELIGIBLE_PAIRS_CTE}
-       SELECT g.id, g.name, owner.full_name AS owner_name, g.created_at,
+      `WITH ${ACKNOWLEDGEMENT_CTES},
+       group_expected AS (
+         SELECT gm.group_id, a.id AS assignment_id, a.due_date, ap.confirmed_at
+         FROM group_members gm
+         JOIN groups g ON g.id = gm.group_id
+         JOIN courses c ON c.id = g.course_id AND c.professor_id = $1
+         JOIN eligible_pairs e ON e.student_id = gm.student_id AND e.course_id = g.course_id
+         JOIN assignments a ON a.id = e.assignment_id
+         LEFT JOIN acknowledged_pairs ap
+           ON ap.assignment_id = a.id AND ap.student_id = gm.student_id
+         WHERE ($2::uuid IS NULL OR g.course_id = $2)
+       )
+       SELECT g.id, g.name, c.id AS course_id, c.code AS course_code, c.title AS course_title,
+              leader.full_name AS leader_name, g.created_at,
               (SELECT count(*)::int FROM group_members gm WHERE gm.group_id = g.id) AS member_count,
-              (SELECT count(*)::int FROM assignment_groups ag WHERE ag.group_id = g.id)
-                AS targeted_assignment_count,
-              count(e.assignment_id)::int AS expected_confirmations,
-              count(s.id)::int AS confirmed_count,
-              count(e.assignment_id) FILTER (WHERE s.id IS NULL)::int AS pending_count,
-              count(e.assignment_id) FILTER (
-                WHERE s.id IS NULL AND a.due_date <= now()
+              count(ge.assignment_id)::int AS expected_confirmations,
+              count(ge.confirmed_at)::int AS confirmed_count,
+              count(ge.assignment_id) FILTER (WHERE ge.confirmed_at IS NULL)::int AS pending_count,
+              count(ge.assignment_id) FILTER (
+                WHERE ge.confirmed_at IS NULL AND ge.due_date <= now()
               )::int AS overdue_pending_count
        FROM groups g
-       JOIN users owner ON owner.id = g.owner_id
-       LEFT JOIN group_members gm ON gm.group_id = g.id
-       LEFT JOIN eligible_pairs e ON e.student_id = gm.student_id
-       LEFT JOIN assignments a ON a.id = e.assignment_id
-       LEFT JOIN submissions s ON s.assignment_id = e.assignment_id AND s.student_id = e.student_id
-       GROUP BY g.id, owner.full_name
-       ORDER BY lower(g.name) ASC, g.id ASC`,
+       JOIN courses c ON c.id = g.course_id AND c.professor_id = $1
+       JOIN users leader ON leader.id = g.leader_id
+       LEFT JOIN group_expected ge ON ge.group_id = g.id
+       WHERE ($2::uuid IS NULL OR g.course_id = $2)
+       GROUP BY g.id, c.id, leader.full_name
+       ORDER BY c.code ASC, lower(g.name) ASC, g.id ASC`,
+      [professorId, courseId],
     ),
     db.query<{
       group_id: string;
@@ -251,12 +323,21 @@ export async function listAdminGroups(db: Queryable): Promise<AdminGroupListItem
       full_name: string;
       email: string;
       student_code: string | null;
+      is_leader: boolean;
     }>(
-      `SELECT gm.group_id, u.id, u.full_name, u.email, u.student_code
+      `SELECT gm.group_id, u.id, u.full_name, u.email, u.student_code,
+              (g.leader_id = u.id) AS is_leader
        FROM group_members gm
        JOIN groups g ON g.id = gm.group_id
+       JOIN courses c ON c.id = g.course_id AND c.professor_id = $1
        JOIN users u ON u.id = gm.student_id
-       ORDER BY gm.group_id, (g.owner_id = u.id) DESC, gm.joined_at ASC, u.full_name ASC, u.id ASC`,
+       WHERE ($2::uuid IS NULL OR g.course_id = $2)
+       ORDER BY gm.group_id,
+                (g.leader_id = u.id) DESC,
+                gm.joined_at ASC,
+                u.full_name ASC,
+                u.id ASC`,
+      [professorId, courseId],
     ),
   ]);
 
@@ -268,6 +349,7 @@ export async function listAdminGroups(db: Queryable): Promise<AdminGroupListItem
       fullName: member.full_name,
       email: member.email,
       studentCode: member.student_code,
+      isLeader: member.is_leader,
     });
     membersByGroup.set(member.group_id, list);
   }
@@ -275,10 +357,10 @@ export async function listAdminGroups(db: Queryable): Promise<AdminGroupListItem
   return result.rows.map((row) => ({
     id: row.id,
     name: row.name,
-    ownerName: row.owner_name,
+    course: { id: row.course_id, code: row.course_code, title: row.course_title },
+    leaderName: row.leader_name,
     memberCount: row.member_count,
     createdAt: row.created_at.toISOString(),
-    targetedAssignmentCount: row.targeted_assignment_count,
     expectedConfirmations: row.expected_confirmations,
     confirmedCount: row.confirmed_count,
     pendingCount: row.pending_count,
@@ -297,8 +379,7 @@ export interface AdminStudentListItem {
   fullName: string;
   studentCode: string | null;
   email: string;
-  groupId: string | null;
-  groupName: string | null;
+  courseCount: number;
   eligibleCount: number;
   confirmedCount: number;
   completionPct: number;
@@ -310,52 +391,52 @@ export interface StudentsPage {
   meta: { page: number; limit: number; total: number; totalPages: number };
 }
 
-/** Escapes LIKE wildcards so a search for "100%" or "a_b" matches literally. */
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
 }
 
 export async function listAdminStudents(
   db: Queryable,
+  professorId: string,
   query: StudentsQuery,
 ): Promise<StudentsPage> {
-  const conditions: string[] = [];
-  const values: unknown[] = [];
+  const courseId = query.courseId ?? null;
+  const search = query.search ? `%${escapeLike(query.search)}%` : null;
+  const status = query.status ?? null;
+  const limit = query.limit;
+  const offset = (query.page - 1) * query.limit;
 
-  if (query.search !== undefined) {
-    values.push(`%${escapeLike(query.search)}%`);
-    const placeholder = `$${values.length}`;
-    conditions.push(
-      `(full_name ILIKE ${placeholder} ESCAPE '\\' OR email ILIKE ${placeholder} ESCAPE '\\' OR coalesce(student_code, '') ILIKE ${placeholder} ESCAPE '\\')`,
-    );
-  }
-  if (query.groupId !== undefined) {
-    if (query.groupId === 'none') {
-      conditions.push('group_id IS NULL');
-    } else {
-      values.push(query.groupId);
-      conditions.push(`group_id = $${values.length}`);
-    }
-  }
-  if (query.status !== undefined) {
-    values.push(query.status);
-    conditions.push(`status = $${values.length}`);
-  }
-
-  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const cte = `WITH ${ELIGIBLE_PAIRS_CTE},
+  const cte = `WITH ${ACKNOWLEDGEMENT_CTES},
+     scoped_eligible AS (
+       SELECT e.student_id, e.assignment_id, a.course_id
+       FROM eligible_pairs e
+       JOIN assignments a ON a.id = e.assignment_id
+       JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
+       WHERE ($2::uuid IS NULL OR a.course_id = $2)
+     ),
      student_stats AS (
        SELECT u.id, u.full_name, u.student_code, u.email,
-              gm.group_id, g.name AS group_name,
-              count(e.assignment_id)::int AS eligible_count,
-              count(s.id)::int AS confirmed_count
+              (SELECT count(*)::int
+                 FROM course_enrollments ce
+                 JOIN courses c ON c.id = ce.course_id AND c.professor_id = $1
+                WHERE ce.student_id = u.id
+                  AND ($2::uuid IS NULL OR ce.course_id = $2)) AS course_count,
+              count(DISTINCT se.assignment_id)::int AS eligible_count,
+              count(DISTINCT se.assignment_id)
+                FILTER (WHERE ap.assignment_id IS NOT NULL)::int AS confirmed_count
        FROM users u
-       LEFT JOIN group_members gm ON gm.student_id = u.id
-       LEFT JOIN groups g ON g.id = gm.group_id
-       LEFT JOIN eligible_pairs e ON e.student_id = u.id
-       LEFT JOIN submissions s ON s.assignment_id = e.assignment_id AND s.student_id = u.id
+       JOIN course_enrollments ce0 ON ce0.student_id = u.id
+       JOIN courses c0 ON c0.id = ce0.course_id AND c0.professor_id = $1
+       LEFT JOIN scoped_eligible se ON se.student_id = u.id
+       LEFT JOIN acknowledged_pairs ap
+         ON ap.assignment_id = se.assignment_id AND ap.student_id = u.id
        WHERE u.role = 'student'
-       GROUP BY u.id, gm.group_id, g.name
+         AND ($2::uuid IS NULL OR c0.id = $2)
+         AND ($3::text IS NULL
+              OR u.full_name ILIKE $3 ESCAPE '\\'
+              OR u.email ILIKE $3 ESCAPE '\\'
+              OR coalesce(u.student_code, '') ILIKE $3 ESCAPE '\\')
+       GROUP BY u.id
      ),
      classified AS (
        SELECT *,
@@ -368,20 +449,14 @@ export async function listAdminStudents(
        FROM student_stats
      )`;
 
-  // The count runs separately so a page past the end still reports the real total.
-  const countValues = [...values];
-  const pageValues = [...values, query.limit, (query.page - 1) * query.limit];
-  const limitPlaceholder = `$${values.length + 1}`;
-  const offsetPlaceholder = `$${values.length + 2}`;
-
+  const params = [professorId, courseId, search, status, limit, offset];
   const [result, countResult] = await Promise.all([
     db.query<{
       id: string;
       full_name: string;
       student_code: string | null;
       email: string;
-      group_id: string | null;
-      group_name: string | null;
+      course_count: number;
       eligible_count: number;
       confirmed_count: number;
       status: StudentProgressStatus;
@@ -389,14 +464,17 @@ export async function listAdminStudents(
       `${cte}
        SELECT *
        FROM classified
-       ${where}
+       WHERE ($4::text IS NULL OR status = $4)
        ORDER BY full_name ASC, id ASC
-       LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`,
-      pageValues,
+       LIMIT $5 OFFSET $6`,
+      params,
     ),
     db.query<{ total: number }>(
-      `${cte} SELECT count(*)::int AS total FROM classified ${where}`,
-      countValues,
+      `${cte}
+       SELECT count(*)::int AS total
+       FROM classified
+       WHERE ($4::text IS NULL OR status = $4)`,
+      params.slice(0, 4),
     ),
   ]);
 
@@ -407,8 +485,7 @@ export async function listAdminStudents(
       fullName: row.full_name,
       studentCode: row.student_code,
       email: row.email,
-      groupId: row.group_id,
-      groupName: row.group_name,
+      courseCount: row.course_count,
       eligibleCount: row.eligible_count,
       confirmedCount: row.confirmed_count,
       completionPct: completionPct(row.confirmed_count, row.eligible_count),
@@ -434,17 +511,19 @@ export interface AdminStudentDetail {
     email: string;
     studentCode: string | null;
     createdAt: string;
-    group: { id: string; name: string } | null;
+    courseCount: number;
     eligibleCount: number;
     confirmedCount: number;
     completionPct: number;
   };
+  groups: Array<{ id: string; name: string; course: CourseRef; isLeader: boolean }>;
   assignments: Array<{
     id: string;
     title: string;
+    course: CourseRef;
+    submissionType: SubmissionType;
     dueDate: string;
     state: AssignmentState;
-    targetType: 'all' | 'groups';
     status: StudentAssignmentStatus;
     confirmedAt: string | null;
     timeliness: Timeliness | null;
@@ -453,6 +532,7 @@ export interface AdminStudentDetail {
 
 export async function getAdminStudentDetail(
   db: Queryable,
+  professorId: string,
   studentId: string,
 ): Promise<AdminStudentDetail | null> {
   const studentResult = await db.query<{
@@ -461,48 +541,79 @@ export async function getAdminStudentDetail(
     email: string;
     student_code: string | null;
     created_at: Date;
-    group_id: string | null;
-    group_name: string | null;
   }>(
-    `SELECT u.id, u.full_name, u.email, u.student_code, u.created_at,
-            gm.group_id, g.name AS group_name
+    `SELECT u.id, u.full_name, u.email, u.student_code, u.created_at
      FROM users u
-     LEFT JOIN group_members gm ON gm.student_id = u.id
-     LEFT JOIN groups g ON g.id = gm.group_id
-     WHERE u.id = $1 AND u.role = 'student'`,
-    [studentId],
+     WHERE u.id = $1
+       AND u.role = 'student'
+       AND EXISTS (
+         SELECT 1 FROM course_enrollments ce
+         JOIN courses c ON c.id = ce.course_id
+         WHERE ce.student_id = u.id AND c.professor_id = $2
+       )`,
+    [studentId, professorId],
   );
   const student = studentResult.rows[0];
   if (!student) return null;
 
-  const assignmentsResult = await db.query<{
-    id: string;
-    title: string;
-    due_date: Date;
-    target_type: 'all' | 'groups';
-    confirmed_at: Date | null;
-    is_closed: boolean;
-  }>(
-    `SELECT a.id, a.title, a.due_date, a.target_type, s.confirmed_at,
-            (a.due_date <= now()) AS is_closed
-     FROM assignments a
-     LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = $1
-     WHERE a.target_type = 'all'
-        OR EXISTS (
-          SELECT 1 FROM assignment_groups ag
-          JOIN group_members gm ON gm.group_id = ag.group_id
-          WHERE ag.assignment_id = a.id AND gm.student_id = $1
-        )
-     ORDER BY a.due_date ASC, a.id ASC`,
-    [studentId],
-  );
+  const [assignmentsResult, groupsResult, coursesCountResult] = await Promise.all([
+    db.query<{
+      id: string;
+      title: string;
+      course_id: string;
+      course_code: string;
+      course_title: string;
+      submission_type: SubmissionType;
+      due_date: Date;
+      confirmed_at: Date | null;
+      is_closed: boolean;
+    }>(
+      `WITH ${ACKNOWLEDGEMENT_CTES}
+       SELECT a.id, a.title, c.id AS course_id, c.code AS course_code,
+              c.title AS course_title, a.submission_type, a.due_date,
+              ap.confirmed_at, (a.due_date <= now()) AS is_closed
+       FROM eligible_pairs e
+       JOIN assignments a ON a.id = e.assignment_id
+       JOIN courses c ON c.id = a.course_id AND c.professor_id = $2
+       LEFT JOIN acknowledged_pairs ap
+         ON ap.assignment_id = a.id AND ap.student_id = e.student_id
+       WHERE e.student_id = $1
+       ORDER BY a.due_date ASC, a.id ASC`,
+      [studentId, professorId],
+    ),
+    db.query<{
+      id: string;
+      name: string;
+      leader_id: string;
+      course_id: string;
+      course_code: string;
+      course_title: string;
+    }>(
+      `SELECT g.id, g.name, g.leader_id,
+              c.id AS course_id, c.code AS course_code, c.title AS course_title
+       FROM group_members gm
+       JOIN groups g ON g.id = gm.group_id
+       JOIN courses c ON c.id = g.course_id AND c.professor_id = $2
+       WHERE gm.student_id = $1
+       ORDER BY c.code ASC, lower(g.name) ASC`,
+      [studentId, professorId],
+    ),
+    db.query<{ count: number }>(
+      `SELECT count(*)::int AS count
+       FROM course_enrollments ce
+       JOIN courses c ON c.id = ce.course_id
+       WHERE ce.student_id = $1 AND c.professor_id = $2`,
+      [studentId, professorId],
+    ),
+  ]);
 
   const assignments: AdminStudentDetail['assignments'] = assignmentsResult.rows.map((row) => ({
     id: row.id,
     title: row.title,
+    course: { id: row.course_id, code: row.course_code, title: row.course_title },
+    submissionType: row.submission_type,
     dueDate: row.due_date.toISOString(),
     state: row.is_closed ? 'closed' : 'active',
-    targetType: row.target_type,
     status: studentAssignmentStatus(row.confirmed_at, row.due_date, row.is_closed),
     confirmedAt: isoOrNull(row.confirmed_at),
     timeliness: timelinessOf(row.confirmed_at, row.due_date),
@@ -518,14 +629,17 @@ export async function getAdminStudentDetail(
       email: student.email,
       studentCode: student.student_code,
       createdAt: student.created_at.toISOString(),
-      group:
-        student.group_id && student.group_name
-          ? { id: student.group_id, name: student.group_name }
-          : null,
+      courseCount: coursesCountResult.rows[0]?.count ?? 0,
       eligibleCount,
       confirmedCount,
       completionPct: completionPct(confirmedCount, eligibleCount),
     },
+    groups: groupsResult.rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      course: { id: row.course_id, code: row.course_code, title: row.course_title },
+      isLeader: row.leader_id === studentId,
+    })),
     assignments,
   };
 }

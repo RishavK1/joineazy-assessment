@@ -1,4 +1,4 @@
-import { ELIGIBLE_PAIRS_CTE } from '../../db/eligibility.js';
+import { ACKNOWLEDGED_PAIRS_CTE, ACKNOWLEDGEMENT_CTES } from '../../db/eligibility.js';
 import type { Queryable } from '../../db/query.js';
 import {
   completionPct,
@@ -11,199 +11,48 @@ import {
   type StudentAssignmentStatus,
   type Timeliness,
 } from '../../lib/progress.js';
+import type { SubmissionType } from './assignments.schemas.js';
 
-export type TargetType = 'all' | 'groups';
+export interface CourseRef {
+  id: string;
+  code: string;
+  title: string;
+}
 
 export interface AssignmentRow {
   id: string;
+  course_id: string;
   title: string;
   description: string;
   due_date: Date;
   onedrive_link: string;
-  target_type: TargetType;
+  submission_type: SubmissionType;
   created_by: string;
   created_at: Date;
   updated_at: Date;
 }
 
 const ASSIGNMENT_COLUMNS =
-  'id, title, description, due_date, onedrive_link, target_type, created_by, created_at, updated_at';
+  'id, course_id, title, description, due_date, onedrive_link, submission_type, created_by, created_at, updated_at';
 
 function stateOf(isClosed: boolean): AssignmentState {
   return isClosed ? 'closed' : 'active';
 }
 
-/* ------------------------------------------------------------------ */
-/* Student views                                                       */
-/* ------------------------------------------------------------------ */
+export type MySubmissionStatus = 'pending' | 'submitted' | 'submitted_late';
 
-export interface StudentAssignmentListItem {
-  id: string;
-  title: string;
-  dueDate: string;
-  state: AssignmentState;
-  myStatus: 'pending' | 'submitted' | 'submitted_late';
-  confirmedAt: string | null;
-  isOverdue: boolean;
-  targetType: TargetType;
-  groupProgress: { confirmed: number; expected: number } | null;
-}
-
-export interface StudentGroupMemberRoll {
-  id: string;
-  fullName: string;
-  isYou: boolean;
-  confirmed: boolean;
-  confirmedAt: string | null;
-  timeliness: Timeliness | null;
-}
-
-export interface StudentAssignmentDetail {
-  id: string;
-  title: string;
-  description: string;
-  dueDate: string;
-  onedriveLink: string;
-  state: AssignmentState;
-  targetType: TargetType;
-  targetGroupName: string | null;
-  myStatus: 'pending' | 'submitted' | 'submitted_late';
-  confirmedAt: string | null;
-  isOverdue: boolean;
-  group: null | {
-    id: string;
-    name: string;
-    confirmed: number;
-    expected: number;
-    members: StudentGroupMemberRoll[];
-  };
-}
-
-interface StudentListRow {
-  id: string;
-  title: string;
-  due_date: Date;
-  target_type: TargetType;
-  confirmed_at: Date | null;
-  is_closed: boolean;
-}
-
-/**
- * Loads a student's own group (if any) and their group's confirmation counts
- * per assignment. Group progress always aggregates the group's current members.
- */
-async function loadGroupContext(
-  db: Queryable,
-  studentId: string,
-): Promise<{
-  group: { id: string; name: string } | null;
-  expected: number;
-  confirmedByAssignment: Map<string, number>;
-}> {
-  const groupResult = await db.query<{ id: string; name: string }>(
-    `SELECT g.id, g.name
-     FROM group_members gm JOIN groups g ON g.id = gm.group_id
-     WHERE gm.student_id = $1`,
-    [studentId],
-  );
-  const group = groupResult.rows[0] ?? null;
-  if (!group) {
-    return { group: null, expected: 0, confirmedByAssignment: new Map() };
-  }
-
-  const [countResult, confirmedResult] = await Promise.all([
-    db.query<{ expected: number }>(
-      'SELECT count(*)::int AS expected FROM group_members WHERE group_id = $1',
-      [group.id],
-    ),
-    db.query<{ assignment_id: string; confirmed: number }>(
-      `SELECT s.assignment_id, count(*)::int AS confirmed
-       FROM submissions s
-       JOIN group_members gm ON gm.group_id = $1 AND gm.student_id = s.student_id
-       GROUP BY s.assignment_id`,
-      [group.id],
-    ),
-  ]);
-
-  return {
-    group,
-    expected: countResult.rows[0]?.expected ?? 0,
-    confirmedByAssignment: new Map(
-      confirmedResult.rows.map((row) => [row.assignment_id, row.confirmed]),
-    ),
-  };
-}
-
-export async function listAssignmentsForStudent(
-  db: Queryable,
-  studentId: string,
-): Promise<{
-  assignments: StudentAssignmentListItem[];
-  hiddenCount: number;
-  summary: {
-    total: number;
-    submitted: number;
-    submittedLate: number;
-    pending: number;
-    overdue: number;
-  };
-}> {
-  const [listResult, hiddenResult, groupContext] = await Promise.all([
-    db.query<StudentListRow>(
-      `SELECT a.id, a.title, a.due_date, a.target_type, s.confirmed_at,
-              (a.due_date <= now()) AS is_closed
-       FROM assignments a
-       LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = $1
-       WHERE a.target_type = 'all'
-          OR EXISTS (
-            SELECT 1 FROM assignment_groups ag
-            JOIN group_members gm ON gm.group_id = ag.group_id
-            WHERE ag.assignment_id = a.id AND gm.student_id = $1
-          )
-       ORDER BY a.due_date ASC, a.id ASC`,
-      [studentId],
-    ),
-    db.query<{ hidden: number }>(
-      `SELECT count(*)::int AS hidden
-       FROM assignments a
-       WHERE NOT (
-         a.target_type = 'all'
-         OR EXISTS (
-           SELECT 1 FROM assignment_groups ag
-           JOIN group_members gm ON gm.group_id = ag.group_id
-           WHERE ag.assignment_id = a.id AND gm.student_id = $1
-         )
-       )`,
-      [studentId],
-    ),
-    loadGroupContext(db, studentId),
-  ]);
-
-  const assignments: StudentAssignmentListItem[] = listResult.rows.map((row) => {
-    const isClosed = row.is_closed;
-    const myStatus = row.confirmed_at
-      ? row.confirmed_at.getTime() > row.due_date.getTime()
-        ? 'submitted_late'
-        : 'submitted'
-      : 'pending';
-    return {
-      id: row.id,
-      title: row.title,
-      dueDate: row.due_date.toISOString(),
-      state: stateOf(isClosed),
-      myStatus,
-      confirmedAt: isoOrNull(row.confirmed_at),
-      isOverdue: myStatus === 'pending' && isClosed,
-      targetType: row.target_type,
-      groupProgress: groupContext.group
-        ? {
-            confirmed: groupContext.confirmedByAssignment.get(row.id) ?? 0,
-            expected: groupContext.expected,
-          }
-        : null,
-    };
-  });
-
+export function studentSummary(
+  assignments: Array<{
+    myStatus: MySubmissionStatus;
+    isOverdue: boolean;
+  }>,
+): {
+  total: number;
+  submitted: number;
+  submittedLate: number;
+  pending: number;
+  overdue: number;
+} {
   const summary = {
     total: assignments.length,
     submitted: 0,
@@ -217,8 +66,151 @@ export async function listAssignmentsForStudent(
     else if (item.isOverdue) summary.overdue += 1;
     else summary.pending += 1;
   }
+  return summary;
+}
 
-  return { assignments, hiddenCount: hiddenResult.rows[0]?.hidden ?? 0, summary };
+/* ------------------------------------------------------------------ */
+/* Student views                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface StudentAssignmentListItem {
+  id: string;
+  title: string;
+  dueDate: string;
+  state: AssignmentState;
+  myStatus: MySubmissionStatus;
+  confirmedAt: string | null;
+  isOverdue: boolean;
+  submissionType: SubmissionType;
+  course: CourseRef;
+  groupProgress: {
+    confirmed: number;
+    expected: number;
+    acknowledged: boolean;
+    groupName: string;
+  } | null;
+}
+
+export interface StudentGroupMemberRoll {
+  id: string;
+  fullName: string;
+  isYou: boolean;
+  isLeader: boolean;
+  confirmed: boolean;
+  confirmedAt: string | null;
+  timeliness: Timeliness | null;
+}
+
+export interface StudentAssignmentDetail {
+  id: string;
+  title: string;
+  description: string;
+  dueDate: string;
+  onedriveLink: string;
+  state: AssignmentState;
+  submissionType: SubmissionType;
+  course: CourseRef & { professorName: string };
+  myStatus: MySubmissionStatus;
+  confirmedAt: string | null;
+  isOverdue: boolean;
+  canAcknowledge: boolean;
+  acknowledgeBlockedReason: 'leader_only' | 'group_required' | null;
+  group: null | {
+    id: string;
+    name: string;
+    leaderId: string;
+    leaderName: string;
+    isLeader: boolean;
+    acknowledged: boolean;
+    acknowledgedAt: string | null;
+    acknowledgedBy: string | null;
+    acknowledgedByName: string | null;
+    confirmed: number;
+    expected: number;
+    members: StudentGroupMemberRoll[];
+  };
+}
+
+interface StudentListRow {
+  id: string;
+  title: string;
+  due_date: Date;
+  submission_type: SubmissionType;
+  confirmed_at: Date | null;
+  is_closed: boolean;
+  course_id: string;
+  course_code: string;
+  course_title: string;
+  group_id: string | null;
+  group_name: string | null;
+  group_acknowledged: boolean;
+  group_expected: number;
+}
+
+export async function listStudentAssignmentsForCourse(
+  db: Queryable,
+  studentId: string,
+  courseId: string | null = null,
+): Promise<StudentAssignmentListItem[]> {
+  const result = await db.query<StudentListRow>(
+    `WITH ${ACKNOWLEDGEMENT_CTES}
+     SELECT a.id, a.title, a.due_date, a.submission_type, ap.confirmed_at,
+            (a.due_date <= now()) AS is_closed,
+            c.id AS course_id, c.code AS course_code, c.title AS course_title,
+            g.id AS group_id, g.name AS group_name,
+            (ga.assignment_id IS NOT NULL) AS group_acknowledged,
+            (SELECT count(*)::int FROM group_members gm2 WHERE gm2.group_id = g.id) AS group_expected
+     FROM assignments a
+     JOIN courses c ON c.id = a.course_id
+     JOIN course_enrollments ce ON ce.course_id = a.course_id AND ce.student_id = $1
+     LEFT JOIN group_members gm ON gm.course_id = a.course_id AND gm.student_id = $1
+     LEFT JOIN groups g ON g.id = gm.group_id
+     LEFT JOIN group_acknowledgements ga ON ga.assignment_id = a.id AND ga.group_id = g.id
+     LEFT JOIN acknowledged_pairs ap ON ap.assignment_id = a.id AND ap.student_id = $1
+     WHERE ($2::uuid IS NULL OR a.course_id = $2)
+     ORDER BY a.due_date ASC, a.id ASC`,
+    [studentId, courseId],
+  );
+
+  return result.rows.map((row) => {
+    const myStatus: MySubmissionStatus = row.confirmed_at
+      ? row.confirmed_at.getTime() > row.due_date.getTime()
+        ? 'submitted_late'
+        : 'submitted'
+      : 'pending';
+    return {
+      id: row.id,
+      title: row.title,
+      dueDate: row.due_date.toISOString(),
+      state: stateOf(row.is_closed),
+      myStatus,
+      confirmedAt: isoOrNull(row.confirmed_at),
+      isOverdue: myStatus === 'pending' && row.is_closed,
+      submissionType: row.submission_type,
+      course: { id: row.course_id, code: row.course_code, title: row.course_title },
+      groupProgress:
+        row.submission_type === 'group' && row.group_id && row.group_name
+          ? {
+              confirmed: row.group_acknowledged ? row.group_expected : 0,
+              expected: row.group_expected,
+              acknowledged: row.group_acknowledged,
+              groupName: row.group_name,
+            }
+          : null,
+    };
+  });
+}
+
+export async function listAssignmentsForStudent(
+  db: Queryable,
+  studentId: string,
+  courseId: string | null = null,
+): Promise<{
+  assignments: StudentAssignmentListItem[];
+  summary: ReturnType<typeof studentSummary>;
+}> {
+  const assignments = await listStudentAssignmentsForCourse(db, studentId, courseId);
+  return { assignments, summary: studentSummary(assignments) };
 }
 
 interface StudentDetailRow {
@@ -227,9 +219,20 @@ interface StudentDetailRow {
   description: string;
   due_date: Date;
   onedrive_link: string;
-  target_type: TargetType;
+  submission_type: SubmissionType;
+  course_id: string;
+  course_code: string;
+  course_title: string;
+  professor_name: string;
   confirmed_at: Date | null;
   is_closed: boolean;
+  group_id: string | null;
+  group_name: string | null;
+  leader_id: string | null;
+  leader_name: string | null;
+  group_acknowledged_at: Date | null;
+  acknowledged_by: string | null;
+  acknowledged_by_name: string | null;
 }
 
 export async function findAssignmentForStudent(
@@ -238,64 +241,98 @@ export async function findAssignmentForStudent(
   assignmentId: string,
 ): Promise<StudentAssignmentDetail | null> {
   const result = await db.query<StudentDetailRow>(
-    `SELECT a.id, a.title, a.description, a.due_date, a.onedrive_link, a.target_type,
-            s.confirmed_at, (a.due_date <= now()) AS is_closed
+    `WITH ${ACKNOWLEDGEMENT_CTES}
+     SELECT a.id, a.title, a.description, a.due_date, a.onedrive_link, a.submission_type,
+            c.id AS course_id, c.code AS course_code, c.title AS course_title,
+            professor.full_name AS professor_name,
+            ap.confirmed_at, (a.due_date <= now()) AS is_closed,
+            g.id AS group_id, g.name AS group_name, g.leader_id,
+            leader.full_name AS leader_name,
+            ga.acknowledged_at AS group_acknowledged_at,
+            ga.acknowledged_by, acker.full_name AS acknowledged_by_name
      FROM assignments a
-     LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = $1
-     WHERE a.id = $2
-       AND (
-         a.target_type = 'all'
-         OR EXISTS (
-           SELECT 1 FROM assignment_groups ag
-           JOIN group_members gm ON gm.group_id = ag.group_id
-           WHERE ag.assignment_id = a.id AND gm.student_id = $1
-         )
-       )`,
+     JOIN courses c ON c.id = a.course_id
+     JOIN users professor ON professor.id = c.professor_id
+     JOIN course_enrollments ce ON ce.course_id = a.course_id AND ce.student_id = $1
+     LEFT JOIN group_members gm ON gm.course_id = a.course_id AND gm.student_id = $1
+     LEFT JOIN groups g ON g.id = gm.group_id
+     LEFT JOIN users leader ON leader.id = g.leader_id
+     LEFT JOIN group_acknowledgements ga ON ga.assignment_id = a.id AND ga.group_id = g.id
+     LEFT JOIN users acker ON acker.id = ga.acknowledged_by
+     LEFT JOIN acknowledged_pairs ap ON ap.assignment_id = a.id AND ap.student_id = $1
+     WHERE a.id = $2`,
     [studentId, assignmentId],
   );
   const row = result.rows[0];
   if (!row) return null;
 
-  const myStatus = row.confirmed_at
+  const myStatus: MySubmissionStatus = row.confirmed_at
     ? row.confirmed_at.getTime() > row.due_date.getTime()
       ? 'submitted_late'
       : 'submitted'
     : 'pending';
 
-  const groupContext = await loadGroupContext(db, studentId);
   let group: StudentAssignmentDetail['group'] = null;
-
-  if (groupContext.group) {
+  if (
+    row.submission_type === 'group' &&
+    row.group_id &&
+    row.group_name &&
+    row.leader_id &&
+    row.leader_name
+  ) {
     const membersResult = await db.query<{
       id: string;
       full_name: string;
+      is_leader: boolean;
       confirmed_at: Date | null;
     }>(
-      `SELECT u.id, u.full_name, s.confirmed_at
+      `WITH ${ACKNOWLEDGEMENT_CTES}
+       SELECT u.id, u.full_name, (g.leader_id = u.id) AS is_leader, ap.confirmed_at
        FROM group_members gm
        JOIN groups g ON g.id = gm.group_id
        JOIN users u ON u.id = gm.student_id
-       LEFT JOIN submissions s ON s.assignment_id = $2 AND s.student_id = u.id
+       LEFT JOIN acknowledged_pairs ap ON ap.assignment_id = $2 AND ap.student_id = u.id
        WHERE gm.group_id = $1
-       ORDER BY (g.owner_id = u.id) DESC, gm.joined_at ASC, u.full_name ASC, u.id ASC`,
-      [groupContext.group.id, assignmentId],
+       ORDER BY (g.leader_id = u.id) DESC, gm.joined_at ASC, u.full_name ASC, u.id ASC`,
+      [row.group_id, assignmentId],
     );
+    const acknowledged = row.group_acknowledged_at !== null;
     const members: StudentGroupMemberRoll[] = membersResult.rows.map((member) => ({
       id: member.id,
       fullName: member.full_name,
       isYou: member.id === studentId,
+      isLeader: member.is_leader,
       confirmed: member.confirmed_at !== null,
       confirmedAt: isoOrNull(member.confirmed_at),
       timeliness: timelinessOf(member.confirmed_at, row.due_date),
     }));
     group = {
-      id: groupContext.group.id,
-      name: groupContext.group.name,
-      confirmed: groupContext.confirmedByAssignment.get(assignmentId) ?? 0,
-      expected: groupContext.expected,
+      id: row.group_id,
+      name: row.group_name,
+      leaderId: row.leader_id,
+      leaderName: row.leader_name,
+      isLeader: row.leader_id === studentId,
+      acknowledged,
+      acknowledgedAt: isoOrNull(row.group_acknowledged_at),
+      acknowledgedBy: acknowledged ? row.acknowledged_by : null,
+      acknowledgedByName: acknowledged ? row.acknowledged_by_name : null,
+      confirmed: acknowledged ? members.length : 0,
+      expected: members.length,
       members,
     };
   }
+
+  const isPending = myStatus === 'pending';
+  const isGroup = row.submission_type === 'group';
+  const canAcknowledge = isPending && (!isGroup || Boolean(group?.isLeader));
+  const acknowledgeBlockedReason =
+    !isPending || canAcknowledge
+      ? null
+      : !isGroup
+        ? null
+        : group
+          ? 'leader_only'
+          : 'group_required';
 
   return {
     id: row.id,
@@ -304,17 +341,24 @@ export async function findAssignmentForStudent(
     dueDate: row.due_date.toISOString(),
     onedriveLink: row.onedrive_link,
     state: stateOf(row.is_closed),
-    targetType: row.target_type,
-    targetGroupName: row.target_type === 'groups' ? (groupContext.group?.name ?? null) : null,
+    submissionType: row.submission_type,
+    course: {
+      id: row.course_id,
+      code: row.course_code,
+      title: row.course_title,
+      professorName: row.professor_name,
+    },
     myStatus,
     confirmedAt: isoOrNull(row.confirmed_at),
-    isOverdue: myStatus === 'pending' && row.is_closed,
+    isOverdue: isPending && row.is_closed,
+    canAcknowledge,
+    acknowledgeBlockedReason,
     group,
   };
 }
 
 /* ------------------------------------------------------------------ */
-/* Admin views                                                         */
+/* Professor views                                                     */
 /* ------------------------------------------------------------------ */
 
 export interface AdminAssignmentListItem {
@@ -322,9 +366,8 @@ export interface AdminAssignmentListItem {
   title: string;
   dueDate: string;
   state: AssignmentState;
-  targetType: TargetType;
-  targetGroupCount: number;
-  targetGroupNames: string[];
+  submissionType: SubmissionType;
+  course: CourseRef;
   eligibleCount: number;
   confirmedCount: number;
   pendingCount: number;
@@ -333,36 +376,38 @@ export interface AdminAssignmentListItem {
   createdAt: string;
 }
 
-export async function listAssignmentsForAdmin(db: Queryable): Promise<AdminAssignmentListItem[]> {
+export async function listAssignmentsForAdmin(
+  db: Queryable,
+  professorId: string,
+  courseId: string | null = null,
+): Promise<AdminAssignmentListItem[]> {
   const result = await db.query<{
     id: string;
     title: string;
     due_date: Date;
-    target_type: TargetType;
+    submission_type: SubmissionType;
     created_at: Date;
     is_closed: boolean;
-    target_group_count: number;
-    target_group_names: string[];
+    course_id: string;
+    course_code: string;
+    course_title: string;
     eligible_count: number;
     confirmed_count: number;
-    late_count: number;
   }>(
-    `WITH ${ELIGIBLE_PAIRS_CTE}
-     SELECT a.id, a.title, a.due_date, a.target_type, a.created_at,
+    `WITH ${ACKNOWLEDGEMENT_CTES}
+     SELECT a.id, a.title, a.due_date, a.submission_type, a.created_at,
             (a.due_date <= now()) AS is_closed,
-            (SELECT count(*)::int FROM assignment_groups ag WHERE ag.assignment_id = a.id) AS target_group_count,
-            (SELECT coalesce(array_agg(g.name ORDER BY lower(g.name) ASC, g.id ASC), '{}'::text[])
-               FROM assignment_groups ag
-               JOIN groups g ON g.id = ag.group_id
-              WHERE ag.assignment_id = a.id) AS target_group_names,
+            c.id AS course_id, c.code AS course_code, c.title AS course_title,
             count(e.student_id)::int AS eligible_count,
-            count(s.id)::int AS confirmed_count,
-            count(s.id) FILTER (WHERE s.confirmed_at > a.due_date)::int AS late_count
+            count(ap.student_id)::int AS confirmed_count
      FROM assignments a
+     JOIN courses c ON c.id = a.course_id AND c.professor_id = $1
      LEFT JOIN eligible_pairs e ON e.assignment_id = a.id
-     LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = e.student_id
-     GROUP BY a.id
+     LEFT JOIN acknowledged_pairs ap ON ap.assignment_id = a.id AND ap.student_id = e.student_id
+     WHERE ($2::uuid IS NULL OR a.course_id = $2)
+     GROUP BY a.id, c.id
      ORDER BY a.due_date ASC, a.id ASC`,
+    [professorId, courseId],
   );
 
   return result.rows.map((row) => {
@@ -372,9 +417,8 @@ export async function listAssignmentsForAdmin(db: Queryable): Promise<AdminAssig
       title: row.title,
       dueDate: row.due_date.toISOString(),
       state: stateOf(row.is_closed),
-      targetType: row.target_type,
-      targetGroupCount: row.target_group_count,
-      targetGroupNames: row.target_group_names,
+      submissionType: row.submission_type,
+      course: { id: row.course_id, code: row.course_code, title: row.course_title },
       eligibleCount: row.eligible_count,
       confirmedCount: row.confirmed_count,
       pendingCount: pending,
@@ -385,21 +429,17 @@ export async function listAssignmentsForAdmin(db: Queryable): Promise<AdminAssig
   });
 }
 
-export interface AdminTargetGroup {
-  id: string;
-  name: string;
-  memberCount: number;
-  confirmedCount: number;
-}
-
 export interface AdminGroupProgressRow {
   groupId: string;
   name: string;
+  leaderName: string;
   memberCount: number;
   eligibleCount: number;
   confirmedCount: number;
   completionPct: number;
   status: GroupRollStatus;
+  acknowledgedAt: string | null;
+  acknowledgedByName: string | null;
 }
 
 export interface AdminStudentProgressRow {
@@ -421,12 +461,12 @@ export interface AdminAssignmentDetail {
   dueDate: string;
   onedriveLink: string;
   state: AssignmentState;
-  targetType: TargetType;
+  submissionType: SubmissionType;
+  course: CourseRef;
   createdAt: string;
   updatedAt: string;
-  targets: { type: TargetType; groups: AdminTargetGroup[] };
-  groupConfirmations: Array<{ groupId: string; confirmedCount: number }>;
-  totalConfirmationCount: number;
+  hasAcknowledgements: boolean;
+  totalAcknowledgementCount: number;
   summary: {
     eligibleCount: number;
     confirmedCount: number;
@@ -437,39 +477,6 @@ export interface AdminAssignmentDetail {
   };
   byGroup: AdminGroupProgressRow[];
   byStudent: AdminStudentProgressRow[];
-}
-
-async function listGroupProgressRows(
-  db: Queryable,
-  assignmentId: string,
-  targetType: TargetType,
-): Promise<AdminTargetGroup[]> {
-  const result = await db.query<{
-    id: string;
-    name: string;
-    member_count: number;
-    confirmed_count: number;
-  }>(
-    `SELECT g.id, g.name,
-            (SELECT count(*)::int FROM group_members gm WHERE gm.group_id = g.id) AS member_count,
-            (SELECT count(*)::int
-               FROM group_members gm
-               JOIN submissions s ON s.assignment_id = $2 AND s.student_id = gm.student_id
-               WHERE gm.group_id = g.id) AS confirmed_count
-     FROM groups g
-     WHERE $1::text = 'all'
-        OR EXISTS (
-          SELECT 1 FROM assignment_groups ag WHERE ag.assignment_id = $2 AND ag.group_id = g.id
-        )
-     ORDER BY lower(g.name) ASC, g.id ASC`,
-    [targetType, assignmentId],
-  );
-  return result.rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    memberCount: row.member_count,
-    confirmedCount: row.confirmed_count,
-  }));
 }
 
 export async function findAssignmentRow(
@@ -494,26 +501,56 @@ export async function lockAssignmentRow(
   return result.rows[0] ?? null;
 }
 
+export async function assignmentHasAcknowledgements(
+  db: Queryable,
+  assignmentId: string,
+): Promise<boolean> {
+  const result = await db.query<{ count: number }>(
+    `WITH ${ACKNOWLEDGED_PAIRS_CTE}
+     SELECT count(*)::int AS count FROM acknowledged_pairs WHERE assignment_id = $1`,
+    [assignmentId],
+  );
+  return (result.rows[0]?.count ?? 0) > 0;
+}
+
+export async function professorTeachesCourse(
+  db: Queryable,
+  professorId: string,
+  courseId: string,
+): Promise<boolean> {
+  const result = await db.query<{ ok: boolean }>(
+    'SELECT EXISTS (SELECT 1 FROM courses WHERE id = $1 AND professor_id = $2) AS ok',
+    [courseId, professorId],
+  );
+  return result.rows[0]?.ok === true;
+}
+
 export async function buildAdminAssignmentDetail(
   db: Queryable,
   assignmentId: string,
+  professorId: string,
 ): Promise<AdminAssignmentDetail | null> {
   const baseResult = await db.query<
-    AssignmentRow & { is_closed: boolean; total_confirmation_count: number }
+    AssignmentRow & {
+      is_closed: boolean;
+      course_code: string;
+      course_title: string;
+    }
   >(
     `SELECT ${ASSIGNMENT_COLUMNS.split(', ')
       .map((column) => `a.${column}`)
       .join(', ')},
-       (a.due_date <= now()) AS is_closed,
-       (SELECT count(*)::int FROM submissions s WHERE s.assignment_id = a.id) AS total_confirmation_count
-     FROM assignments a WHERE a.id = $1`,
-    [assignmentId],
+       c.code AS course_code, c.title AS course_title,
+       (a.due_date <= now()) AS is_closed
+     FROM assignments a
+     JOIN courses c ON c.id = a.course_id
+     WHERE a.id = $1 AND c.professor_id = $2`,
+    [assignmentId, professorId],
   );
   const base = baseResult.rows[0];
   if (!base) return null;
 
-  const [targetGroups, byStudentResult] = await Promise.all([
-    listGroupProgressRows(db, assignmentId, base.target_type),
+  const [byStudentResult, groupsResult] = await Promise.all([
     db.query<{
       id: string;
       full_name: string;
@@ -525,19 +562,40 @@ export async function buildAdminAssignmentDetail(
       due_date: Date;
       is_closed: boolean;
     }>(
-      `WITH ${ELIGIBLE_PAIRS_CTE}
+      `WITH ${ACKNOWLEDGEMENT_CTES}
        SELECT u.id, u.full_name, u.student_code, u.email,
               gm.group_id, g.name AS group_name,
-              s.confirmed_at, a.due_date, (a.due_date <= now()) AS is_closed
+              ap.confirmed_at, a.due_date, (a.due_date <= now()) AS is_closed
        FROM eligible_pairs e
        JOIN assignments a ON a.id = e.assignment_id AND a.id = $1
        JOIN users u ON u.id = e.student_id
-       LEFT JOIN group_members gm ON gm.student_id = u.id
+       LEFT JOIN group_members gm ON gm.course_id = a.course_id AND gm.student_id = u.id
        LEFT JOIN groups g ON g.id = gm.group_id
-       LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = u.id
+       LEFT JOIN acknowledged_pairs ap ON ap.assignment_id = a.id AND ap.student_id = u.id
        ORDER BY g.name ASC NULLS LAST, u.full_name ASC, u.id ASC`,
       [assignmentId],
     ),
+    base.submission_type === 'group'
+      ? db.query<{
+          id: string;
+          name: string;
+          leader_name: string;
+          member_count: number;
+          acknowledged_at: Date | null;
+          acknowledged_by_name: string | null;
+        }>(
+          `SELECT g.id, g.name, leader.full_name AS leader_name,
+                  (SELECT count(*)::int FROM group_members gm WHERE gm.group_id = g.id) AS member_count,
+                  ga.acknowledged_at, acker.full_name AS acknowledged_by_name
+           FROM groups g
+           JOIN users leader ON leader.id = g.leader_id
+           LEFT JOIN group_acknowledgements ga ON ga.assignment_id = $1 AND ga.group_id = g.id
+           LEFT JOIN users acker ON acker.id = ga.acknowledged_by
+           WHERE g.course_id = $2
+           ORDER BY lower(g.name) ASC, g.id ASC`,
+          [assignmentId, base.course_id],
+        )
+      : Promise.resolve({ rows: [] }),
   ]);
 
   const byStudent: AdminStudentProgressRow[] = byStudentResult.rows.map((row) => ({
@@ -552,15 +610,22 @@ export async function buildAdminAssignmentDetail(
     timeliness: timelinessOf(row.confirmed_at, row.due_date),
   }));
 
-  const byGroup: AdminGroupProgressRow[] = targetGroups.map((group) => ({
-    groupId: group.id,
-    name: group.name,
-    memberCount: group.memberCount,
-    eligibleCount: group.memberCount,
-    confirmedCount: group.confirmedCount,
-    completionPct: completionPct(group.confirmedCount, group.memberCount),
-    status: groupRollStatus(group.confirmedCount, group.memberCount),
-  }));
+  const byGroup: AdminGroupProgressRow[] = groupsResult.rows.map((group) => {
+    const acknowledged = group.acknowledged_at !== null;
+    const confirmedCount = acknowledged ? group.member_count : 0;
+    return {
+      groupId: group.id,
+      name: group.name,
+      leaderName: group.leader_name,
+      memberCount: group.member_count,
+      eligibleCount: group.member_count,
+      confirmedCount,
+      completionPct: completionPct(confirmedCount, group.member_count),
+      status: groupRollStatus(confirmedCount, group.member_count),
+      acknowledgedAt: isoOrNull(group.acknowledged_at),
+      acknowledgedByName: acknowledged ? group.acknowledged_by_name : null,
+    };
+  });
 
   const confirmedRows = byStudent.filter((row) => row.confirmedAt !== null);
   const lateCount = confirmedRows.filter((row) => row.timeliness === 'late').length;
@@ -575,17 +640,12 @@ export async function buildAdminAssignmentDetail(
     dueDate: base.due_date.toISOString(),
     onedriveLink: base.onedrive_link,
     state: stateOf(base.is_closed),
-    targetType: base.target_type,
+    submissionType: base.submission_type,
+    course: { id: base.course_id, code: base.course_code, title: base.course_title },
     createdAt: base.created_at.toISOString(),
     updatedAt: base.updated_at.toISOString(),
-    targets: {
-      type: base.target_type,
-      groups: base.target_type === 'groups' ? targetGroups : [],
-    },
-    groupConfirmations: targetGroups
-      .filter((group) => group.confirmedCount > 0)
-      .map((group) => ({ groupId: group.id, confirmedCount: group.confirmedCount })),
-    totalConfirmationCount: base.total_confirmation_count,
+    hasAcknowledgements: confirmedCount > 0,
+    totalAcknowledgementCount: confirmedCount,
     summary: {
       eligibleCount,
       confirmedCount,
@@ -614,94 +674,40 @@ export async function hasMinimumLeadTime(db: Queryable, dueDate: Date): Promise<
 export async function insertAssignment(
   db: Queryable,
   input: {
+    courseId: string;
     title: string;
     description: string;
     dueDate: Date;
     onedriveLink: string;
-    targetType: TargetType;
+    submissionType: SubmissionType;
     createdBy: string;
   },
 ): Promise<AssignmentRow> {
   const result = await db.query<AssignmentRow>(
-    `INSERT INTO assignments (title, description, due_date, onedrive_link, target_type, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6)
+    `INSERT INTO assignments
+       (course_id, title, description, due_date, onedrive_link, submission_type, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
      RETURNING ${ASSIGNMENT_COLUMNS}`,
     [
+      input.courseId,
       input.title,
       input.description,
       input.dueDate,
       input.onedriveLink,
-      input.targetType,
+      input.submissionType,
       input.createdBy,
     ],
   );
   return result.rows[0]!;
 }
 
-export async function findExistingGroupIds(db: Queryable, groupIds: string[]): Promise<string[]> {
-  if (groupIds.length === 0) return [];
-  const result = await db.query<{ id: string }>(
-    'SELECT id FROM groups WHERE id = ANY($1::uuid[])',
-    [groupIds],
-  );
-  return result.rows.map((row) => row.id);
-}
-
-export async function listTargetGroupIds(db: Queryable, assignmentId: string): Promise<string[]> {
-  const result = await db.query<{ group_id: string }>(
-    'SELECT group_id FROM assignment_groups WHERE assignment_id = $1 ORDER BY group_id',
-    [assignmentId],
-  );
-  return result.rows.map((row) => row.group_id);
-}
-
-export async function replaceAssignmentTargets(
-  db: Queryable,
-  assignmentId: string,
-  targetType: TargetType,
-  groupIds: string[],
-): Promise<void> {
-  await db.query('DELETE FROM assignment_groups WHERE assignment_id = $1', [assignmentId]);
-  if (targetType === 'groups' && groupIds.length > 0) {
-    await db.query(
-      `INSERT INTO assignment_groups (assignment_id, group_id)
-       SELECT $1, unnest($2::uuid[])`,
-      [assignmentId, groupIds],
-    );
-  }
-}
-
-export async function listGroupsWithConfirmations(
-  db: Queryable,
-  assignmentId: string,
-  existingTargetType: TargetType,
-): Promise<Array<{ groupId: string; name: string; confirmedCount: number }>> {
-  const result = await db.query<{ group_id: string; name: string; confirmed_count: number }>(
-    `SELECT g.id AS group_id, g.name, count(s.id)::int AS confirmed_count
-     FROM groups g
-     JOIN group_members gm ON gm.group_id = g.id
-     LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_id = gm.student_id
-     WHERE $2::boolean
-        OR EXISTS (
-          SELECT 1 FROM assignment_groups ag WHERE ag.assignment_id = $1 AND ag.group_id = g.id
-        )
-     GROUP BY g.id
-     HAVING count(s.id) > 0
-     ORDER BY lower(g.name) ASC, g.id ASC`,
-    [assignmentId, existingTargetType === 'all'],
-  );
-  return result.rows.map((row) => ({
-    groupId: row.group_id,
-    name: row.name,
-    confirmedCount: row.confirmed_count,
-  }));
-}
-
 export interface AssignmentFieldChanges {
+  courseId?: string;
   title?: string;
   description?: string;
   dueDate?: Date;
   onedriveLink?: string;
+  submissionType?: SubmissionType;
 }
 
 /** Updates only the provided scalar columns; the SET list is built from fixed column names. */
@@ -718,10 +724,12 @@ export async function updateAssignmentFields(
     assignments.push(`${column} = $${values.length}`);
   };
 
+  if (changes.courseId !== undefined) push('course_id', changes.courseId);
   if (changes.title !== undefined) push('title', changes.title);
   if (changes.description !== undefined) push('description', changes.description);
   if (changes.dueDate !== undefined) push('due_date', changes.dueDate);
   if (changes.onedriveLink !== undefined) push('onedrive_link', changes.onedriveLink);
+  if (changes.submissionType !== undefined) push('submission_type', changes.submissionType);
 
   if (assignments.length === 0) return;
 
@@ -732,23 +740,13 @@ export async function updateAssignmentFields(
   );
 }
 
-export async function setAssignmentTargetType(
-  db: Queryable,
-  assignmentId: string,
-  targetType: TargetType,
-): Promise<void> {
-  await db.query('UPDATE assignments SET target_type = $1, updated_at = now() WHERE id = $2', [
-    targetType,
-    assignmentId,
-  ]);
-}
-
-export async function countConfirmationsForAssignment(
+export async function countAcknowledgementsForAssignment(
   db: Queryable,
   assignmentId: string,
 ): Promise<number> {
   const result = await db.query<{ count: number }>(
-    'SELECT count(*)::int AS count FROM submissions WHERE assignment_id = $1',
+    `WITH ${ACKNOWLEDGED_PAIRS_CTE}
+     SELECT count(*)::int AS count FROM acknowledged_pairs WHERE assignment_id = $1`,
     [assignmentId],
   );
   return result.rows[0]?.count ?? 0;

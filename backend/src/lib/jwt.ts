@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import type { AppConfig } from '../config/env.js';
 import { AppError } from './errors.js';
 
-export type Role = 'student' | 'admin';
+export type Role = 'student' | 'professor';
 
 export interface TokenPayload {
   id: string;
@@ -41,7 +41,7 @@ export function verifyToken(token: string, config: VerificationConfig): TokenPay
     throw AppError.unauthorized('Your session has expired. Sign in again.');
   }
   const role = (decoded as jwt.JwtPayload).role;
-  if (role !== 'student' && role !== 'admin') {
+  if (role !== 'student' && role !== 'professor') {
     throw AppError.unauthorized('Your session has expired. Sign in again.');
   }
 

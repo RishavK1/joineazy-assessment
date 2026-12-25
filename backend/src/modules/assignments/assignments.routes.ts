@@ -6,6 +6,7 @@ import type { SubmissionService } from '../submissions/submissions.service.js';
 import { createAssignmentController } from './assignments.controller.js';
 import {
   assignmentIdParamsSchema,
+  assignmentListQuerySchema,
   createAssignmentSchema,
   updateAssignmentSchema,
 } from './assignments.schemas.js';
@@ -26,10 +27,10 @@ export function createAssignmentRouter({
 }: AssignmentRouterDeps): Router {
   const router = Router();
   const controller = createAssignmentController(assignments, submissions);
-  const adminOnly = [authenticate, authorize('admin')];
+  const professorOnly = [authenticate, authorize('professor')];
 
   // Role-aware reads: both roles hit the same paths, the controller picks the shape.
-  router.get('/', authenticate, controller.list);
+  router.get('/', authenticate, validate({ query: assignmentListQuerySchema }), controller.list);
   router.get(
     '/:id',
     authenticate,
@@ -37,16 +38,16 @@ export function createAssignmentRouter({
     controller.detail,
   );
 
-  router.post('/', ...adminOnly, validate({ body: createAssignmentSchema }), controller.create);
+  router.post('/', ...professorOnly, validate({ body: createAssignmentSchema }), controller.create);
   router.patch(
     '/:id',
-    ...adminOnly,
+    ...professorOnly,
     validate({ params: assignmentIdParamsSchema, body: updateAssignmentSchema }),
     controller.update,
   );
   router.delete(
     '/:id',
-    ...adminOnly,
+    ...professorOnly,
     validate({ params: assignmentIdParamsSchema }),
     controller.remove,
   );

@@ -9,49 +9,36 @@ import {
 
 export const assignmentIdParamsSchema = z.object({ id: uuidSchema });
 
-/**
- * `groupIds` are validated as UUIDs, deduplicated and kept in first-seen order.
- * Existence is checked in the service inside the same transaction as the write.
- */
-export const targetSchema = z.discriminatedUnion(
-  'type',
-  [
-    z.object({ type: z.literal('all') }),
-    z.object({
-      type: z.literal('groups'),
-      groupIds: z
-        .array(uuidSchema, { error: 'Choose at least one group.' })
-        .min(1, 'Choose at least one group.')
-        .max(100, 'Choose 100 groups or fewer.')
-        .transform((ids) => [...new Set(ids)]),
-    }),
-  ],
-  { error: 'Choose all students or specific groups.' },
-);
+export const assignmentListQuerySchema = z.object({
+  courseId: z.preprocess((value) => (value === '' ? undefined : value), uuidSchema.optional()),
+});
 
-export type AssignmentTarget = z.infer<typeof targetSchema>;
+export const SUBMISSION_TYPES = ['individual', 'group'] as const;
+export type SubmissionType = (typeof SUBMISSION_TYPES)[number];
+
+export const submissionTypeSchema = z.enum(SUBMISSION_TYPES, {
+  error: 'Choose individual or group submission.',
+});
 
 export const createAssignmentSchema = z.object({
+  courseId: uuidSchema,
   title: titleSchema,
   description: descriptionSchema,
   dueDate: dueDateSchema,
   onedriveLink: onedriveLinkSchema,
-  target: targetSchema,
+  submissionType: submissionTypeSchema,
 });
 
 export type CreateAssignmentInput = z.infer<typeof createAssignmentSchema>;
 
-/**
- * PATCH accepts any subset of the create fields but at least one. Unknown keys
- * are stripped; `dueDate` stays a Date so the service can compare instants.
- */
 export const updateAssignmentSchema = z
   .object({
+    courseId: uuidSchema.optional(),
     title: titleSchema.optional(),
     description: descriptionSchema.optional(),
     dueDate: dueDateSchema.optional(),
     onedriveLink: onedriveLinkSchema.optional(),
-    target: targetSchema.optional(),
+    submissionType: submissionTypeSchema.optional(),
   })
   .refine((value) => Object.values(value).some((field) => field !== undefined), {
     message: 'Send at least one field to change.',

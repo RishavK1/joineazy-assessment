@@ -13,6 +13,8 @@ import { createAssignmentRouter } from './modules/assignments/assignments.routes
 import { createAssignmentService } from './modules/assignments/assignments.service.js';
 import { createAuthRouter } from './modules/auth/auth.routes.js';
 import { createAuthService } from './modules/auth/auth.service.js';
+import { createCourseRouter } from './modules/courses/courses.routes.js';
+import { createCourseService } from './modules/courses/courses.service.js';
 import { createGroupRouter } from './modules/groups/groups.routes.js';
 import { createGroupService } from './modules/groups/groups.service.js';
 import { createSubmissionService } from './modules/submissions/submissions.service.js';
@@ -103,6 +105,7 @@ export function createApp(deps: AppDependencies): Express {
       rateLimiters,
     }),
   );
+  api.use('/courses', createCourseRouter({ service: createCourseService({ pool }), authenticate }));
   api.use('/groups', createGroupRouter({ service: createGroupService({ pool }), authenticate }));
   api.use(
     '/assignments',
@@ -115,7 +118,7 @@ export function createApp(deps: AppDependencies): Express {
   );
 
   api.use(
-    '/admin',
+    '/professor',
     createAnalyticsRouter({
       service: createAnalyticsService({ pool }),
       authenticate,

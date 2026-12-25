@@ -2,7 +2,11 @@ import { Router, type RequestHandler } from 'express';
 import { authorize } from '../../middleware/authenticate.js';
 import { validate } from '../../middleware/validate.js';
 import { createAnalyticsController } from './analytics.controller.js';
-import { studentIdParamsSchema, studentsQuerySchema } from './analytics.schemas.js';
+import {
+  analyticsFilterQuerySchema,
+  studentIdParamsSchema,
+  studentsQuerySchema,
+} from './analytics.schemas.js';
 import type { AnalyticsService } from './analytics.service.js';
 
 export interface AnalyticsRouterDeps {
@@ -14,19 +18,24 @@ export interface AnalyticsRouterDeps {
 export function createAnalyticsRouter({ service, authenticate }: AnalyticsRouterDeps): Router {
   const router = Router();
   const controller = createAnalyticsController(service);
-  const adminOnly = [authenticate, authorize('admin')];
+  const professorOnly = [authenticate, authorize('professor')];
 
-  router.get('/overview', ...adminOnly, controller.overview);
-  router.get('/groups', ...adminOnly, controller.groups);
+  router.get('/overview', ...professorOnly, controller.overview);
+  router.get(
+    '/groups',
+    ...professorOnly,
+    validate({ query: analyticsFilterQuerySchema }),
+    controller.groups,
+  );
   router.get(
     '/students',
-    ...adminOnly,
+    ...professorOnly,
     validate({ query: studentsQuerySchema }),
     controller.students,
   );
   router.get(
     '/students/:id',
-    ...adminOnly,
+    ...professorOnly,
     validate({ params: studentIdParamsSchema }),
     controller.studentDetail,
   );

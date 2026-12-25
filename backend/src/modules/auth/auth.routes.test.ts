@@ -3,7 +3,7 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   auth,
-  createAdmin,
+  createProfessor,
   createStudent,
   createTestContext,
   truncateAll,
@@ -119,7 +119,7 @@ describe('auth routes', () => {
     it('A3: strips a forged role and any unknown fields, always creating a student', async () => {
       const response = await request(ctx.app)
         .post('/api/v1/auth/register')
-        .send({ ...validRegistration(), role: 'admin', isAdmin: true, id: 'forged' });
+        .send({ ...validRegistration(), role: 'professor', isAdmin: true, id: 'forged' });
 
       expect(response.status).toBe(201);
       expect(response.body.user.role).toBe('student');
@@ -275,7 +275,7 @@ describe('auth routes', () => {
 
   describe('POST /api/v1/auth/login', () => {
     it('signs in with normalised email and returns role for professors', async () => {
-      const admin = await createAdmin(ctx.pool, {
+      const admin = await createProfessor(ctx.pool, {
         email: 'professor@college.test',
         password: 'DemoProf!2026',
       });
@@ -285,7 +285,11 @@ describe('auth routes', () => {
         .send({ email: '  PROFESSOR@college.test ', password: 'DemoProf!2026' });
 
       expect(response.status).toBe(200);
-      expect(response.body.user).toMatchObject({ id: admin.id, role: 'admin', studentCode: null });
+      expect(response.body.user).toMatchObject({
+        id: admin.id,
+        role: 'professor',
+        studentCode: null,
+      });
       expect(typeof response.body.token).toBe('string');
     });
 
@@ -362,7 +366,7 @@ describe('auth routes', () => {
 
     it('uses the database role, not the token role claim', async () => {
       const student = await createStudent(ctx.pool);
-      const spoofed = jwt.sign({ role: 'admin' }, ctx.config.jwtSecret, {
+      const spoofed = jwt.sign({ role: 'professor' }, ctx.config.jwtSecret, {
         subject: student.id,
         expiresIn: '1h',
       });

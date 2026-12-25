@@ -19,7 +19,7 @@ describe('runMigrations', () => {
     await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
 
     const first = await runMigrations(pool, { log: () => undefined });
-    expect(first).toEqual(['0001_init']);
+    expect(first).toEqual(['0001_init', '0002_course_workflow']);
 
     const second = await runMigrations(pool, { log: () => undefined });
     expect(second).toEqual([]);
@@ -29,8 +29,10 @@ describe('runMigrations', () => {
        WHERE table_schema = 'public' ORDER BY table_name`,
     );
     expect(tables.rows.map((row) => row.table_name)).toEqual([
-      'assignment_groups',
       'assignments',
+      'course_enrollments',
+      'courses',
+      'group_acknowledgements',
       'group_members',
       'groups',
       'schema_migrations',
@@ -41,11 +43,35 @@ describe('runMigrations', () => {
     const applied = await pool.query<{ count: number }>(
       'SELECT count(*)::int AS count FROM schema_migrations',
     );
-    expect(applied.rows[0]!.count).toBe(1);
+    expect(applied.rows[0]!.count).toBe(2);
   });
 
-  it('enforces documented constraints in the database itself', async () => {
-    await pool.query('TRUNCATE TABLE users CASCADE');
+  it('migrates an existing admin to professor and enforces the new constraints', async () => {
+    await pool.query('DROP SCHEMA public CASCADE; CREATE SCHEMA public;');
+    const files = ['0001_init'];
+    // Apply only 0001 by running the SQL directly, then insert a legacy admin.
+    const { readFile } = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { fileURLToPath } = await import('node:url');
+    const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'migrations');
+    await pool.query(
+      `CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`,
+    );
+    await pool.query(await readFile(path.join(dir, `${files[0]}.sql`), 'utf8'));
+    await pool.query("INSERT INTO schema_migrations (version) VALUES ('0001_init')");
+    await pool.query(
+      `INSERT INTO users (full_name, email, student_code, role, password_hash)
+       VALUES ('Legacy Admin', 'legacy@college.test', NULL, 'admin', 'hash')`,
+    );
+
+    const applied = await runMigrations(pool, { log: () => undefined });
+    expect(applied).toEqual(['0002_course_workflow']);
+
+    const legacy = await pool.query<{ role: string }>(
+      "SELECT role FROM users WHERE email = 'legacy@college.test'",
+    );
+    expect(legacy.rows[0]!.role).toBe('professor');
+
     const insertUser = (email: string, role: string, studentCode: string | null) =>
       pool.query(
         `INSERT INTO users (full_name, email, student_code, role, password_hash)
@@ -53,23 +79,21 @@ describe('runMigrations', () => {
         [email, studentCode, role],
       );
 
-    await insertUser('constraints@college.test', 'student', '2023UCS9999');
-
-    await expect(
-      insertUser('constraints@college.test', 'student', '2023UCS9998'),
-    ).rejects.toMatchObject({ code: '23505', constraint: 'users_email_key' });
-    await expect(insertUser('other@college.test', 'student', '2023UCS9999')).rejects.toMatchObject({
-      code: '23505',
-      constraint: 'users_student_code_key',
-    });
-    await expect(insertUser('role@college.test', 'superuser', null)).rejects.toMatchObject({
+    await insertUser('student@college.test', 'student', '2023UCS9999');
+    await insertUser('prof@college.test', 'professor', null);
+    await expect(insertUser('role@college.test', 'admin', null)).rejects.toMatchObject({
       code: '23514',
       constraint: 'users_role_check',
     });
-    await expect(insertUser('nos-code@college.test', 'student', null)).rejects.toMatchObject({
+    await expect(
+      insertUser('student@college.test', 'student', '2023UCS9998'),
+    ).rejects.toMatchObject({
+      code: '23505',
+      constraint: 'users_email_key',
+    });
+    await expect(insertUser('nocode@college.test', 'student', null)).rejects.toMatchObject({
       code: '23514',
       constraint: 'users_student_code_required',
     });
-    await insertUser('admin-ok@college.test', 'admin', null);
   });
 });

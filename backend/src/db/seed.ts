@@ -8,17 +8,24 @@ import { withTransaction } from './query.js';
 const HOUR = 60 * 60 * 1000;
 
 export interface SeedSummary {
-  adminEmail: string;
+  professorEmail: string;
+  professorCount: number;
   studentCount: number;
+  courseCount: number;
   groupCount: number;
   assignmentCount: number;
-  confirmationCount: number;
+  acknowledgementCount: number;
 }
 
 type SeedConfig = Pick<
   AppConfig,
   'seedAdminName' | 'seedAdminEmail' | 'seedAdminPassword' | 'seedDemoPassword' | 'bcryptRounds'
 >;
+
+const SECOND_PROFESSOR = {
+  fullName: 'Dr. Arjun Verma',
+  email: 'arjun.verma@college.test',
+} as const;
 
 const STUDENTS = [
   { key: 'aarav', fullName: 'Aarav Nair', studentCode: '2023UCS1001' },
@@ -41,41 +48,103 @@ function emailFor(fullName: string): string {
   return `${fullName.toLowerCase().replace(/\s+/g, '.')}@college.test`;
 }
 
+const REAL_ONEDRIVE_LINK =
+  'https://1drv.ms/f/c/feafaa3ec7ae5ae9/IgA0FoQkCDNmRo8n7xInb6ZrAdEOf_c5wURKzkow9w76tkg?e=7BAQQ9';
+
+interface SeedCourse {
+  key: string;
+  code: string;
+  title: string;
+  description: string;
+  professor: 'primary' | 'second';
+  students: StudentKey[];
+}
+
+const COURSES: SeedCourse[] = [
+  {
+    key: 'dbms',
+    code: 'CS301',
+    title: 'Database Systems',
+    description:
+      'Relational modelling, SQL, normalisation, transactions and query tuning for real application schemas.',
+    professor: 'primary',
+    students: [
+      'aarav',
+      'bhavna',
+      'chirag',
+      'diya',
+      'eshan',
+      'farah',
+      'gaurav',
+      'harini',
+      'imran',
+      'juhi',
+      'kabir',
+      'lavanya',
+    ],
+  },
+  {
+    key: 'web',
+    code: 'CS302',
+    title: 'Web Engineering',
+    description:
+      'Designing and building accessible, responsive full stack applications with modern frontend and API practices.',
+    professor: 'primary',
+    students: ['aarav', 'bhavna', 'chirag', 'diya', 'eshan', 'farah', 'gaurav', 'harini'],
+  },
+  {
+    key: 'os',
+    code: 'CS303',
+    title: 'Operating Systems',
+    description:
+      'Processes, threads, scheduling, synchronisation, memory management and file systems with hands-on labs.',
+    professor: 'second',
+    students: ['aarav', 'bhavna', 'diya', 'juhi', 'kabir', 'lavanya'],
+  },
+];
+
+type CourseKey = (typeof COURSES)[number]['key'];
+
 interface SeedGroup {
   name: string;
-  owner: StudentKey;
-  /** Members in join order after the owner. */
+  course: CourseKey;
+  leader: StudentKey;
+  /** Members in join order after the leader. */
   members: StudentKey[];
 }
 
 const GROUPS: SeedGroup[] = [
-  { name: 'Atlas', owner: 'aarav', members: ['bhavna', 'chirag', 'diya'] },
-  { name: 'Bravo', owner: 'eshan', members: ['farah', 'gaurav'] },
-  { name: 'Charlie', owner: 'harini', members: ['imran'] },
+  { name: 'Atlas', course: 'dbms', leader: 'aarav', members: ['bhavna', 'chirag', 'diya'] },
+  { name: 'Bravo', course: 'dbms', leader: 'eshan', members: ['farah', 'gaurav'] },
+  { name: 'Atlas Web', course: 'web', leader: 'aarav', members: ['bhavna', 'chirag'] },
+  { name: 'Pixel', course: 'web', leader: 'diya', members: ['eshan', 'farah'] },
+  { name: 'Kernel', course: 'os', leader: 'juhi', members: ['kabir', 'lavanya'] },
 ];
 
 interface SeedAssignment {
   key: string;
+  course: CourseKey;
   title: string;
   description: string;
-  onedriveLink: string;
   createdHoursAgo: number;
   dueInHours: number;
-  target: { type: 'all' } | { type: 'groups'; groupNames: string[] };
-  /** Confirmations keyed by student, with hours relative to now. Positive means after the due time only when dueInHours is negative. */
-  confirmations: Array<{ student: StudentKey; hoursAgo: number }>;
+  submissionType: 'individual' | 'group';
+  /** Individual acknowledgements keyed by student. */
+  confirmations?: Array<{ student: StudentKey; hoursAgo: number }>;
+  /** Group acknowledgements keyed by group name; acknowledged by the group leader. */
+  groupAcknowledgements?: Array<{ group: string; hoursAgo: number }>;
 }
 
 const ASSIGNMENTS: SeedAssignment[] = [
   {
     key: 'erDiagram',
+    course: 'dbms',
     title: 'ER diagram and schema report',
     description:
       'Model the campus placement portal as an entity relationship diagram. List every table, primary key and foreign key, then explain two relationships in a short paragraph. Export the final PDF as ER_Diagram_Report.pdf and keep the editable source in the same folder.',
-    onedriveLink: 'https://1drv.ms/f/s!Ajoineazy-demo-er-diagram',
     createdHoursAgo: 12 * 24,
     dueInHours: -3 * 24,
-    target: { type: 'all' },
+    submissionType: 'individual',
     confirmations: [
       { student: 'aarav', hoursAgo: 5 * 24 },
       { student: 'bhavna', hoursAgo: 4 * 24 + 6 },
@@ -91,29 +160,27 @@ const ASSIGNMENTS: SeedAssignment[] = [
   },
   {
     key: 'normalisation',
+    course: 'dbms',
     title: 'Normalisation worksheet',
     description:
-      'Take the unnormalised timetable sheet shared in class and bring it to third normal form. Show the functional dependencies you find, then list the final tables with sample rows. Upload your worksheet as Normalisation_Worksheet.pdf.',
-    onedriveLink: 'https://1drv.ms/f/s!Ajoineazy-demo-normalisation',
+      'Take the unnormalised timetable sheet shared in class and bring it to third normal form. Show the functional dependencies you find, then list the final tables with sample rows. Upload your worksheet as Normalisation_Worksheet.pdf from your group leader account.',
     createdHoursAgo: 8 * 24,
     dueInHours: -24,
-    target: { type: 'groups', groupNames: ['Atlas', 'Bravo'] },
-    confirmations: [
-      { student: 'aarav', hoursAgo: 50 },
-      { student: 'bhavna', hoursAgo: 44 },
-      { student: 'eshan', hoursAgo: 40 },
-      { student: 'farah', hoursAgo: 6 },
+    submissionType: 'group',
+    groupAcknowledgements: [
+      { group: 'Atlas', hoursAgo: 40 },
+      { group: 'Bravo', hoursAgo: 30 },
     ],
   },
   {
     key: 'queryMemo',
+    course: 'dbms',
     title: 'Query performance memo',
     description:
       'Run EXPLAIN ANALYZE on the three slow queries from the lab handout. Add one useful index for each query, paste the before and after plans, and write a short recommendation on when an index is not worth its write cost. Share the memo as Query_Performance_Memo.pdf.',
-    onedriveLink: 'https://1drv.ms/f/s!Ajoineazy-demo-query-memo',
     createdHoursAgo: 4 * 24,
     dueInHours: 30,
-    target: { type: 'all' },
+    submissionType: 'individual',
     confirmations: [
       { student: 'aarav', hoursAgo: 30 },
       { student: 'bhavna', hoursAgo: 28 },
@@ -123,35 +190,52 @@ const ASSIGNMENTS: SeedAssignment[] = [
     ],
   },
   {
-    key: 'transactions',
-    title: 'Transaction and isolation essay',
+    key: 'portfolio',
+    course: 'web',
+    title: 'Responsive portfolio critique',
     description:
-      'Explain how PostgreSQL prevents dirty reads, non repeatable reads and phantom reads. Use one concrete example from a group submission workflow and describe which isolation level you would choose and why. Keep the essay under 900 words and upload it as Isolation_Essay.pdf.',
-    onedriveLink: 'https://1drv.ms/f/s!Ajoineazy-demo-isolation',
-    createdHoursAgo: 2 * 24,
+      'Pick two student portfolios from the showcase list and review each on layout, typography, contrast and mobile behaviour. Give three concrete improvements per site and upload your critique as Portfolio_Critique.pdf.',
+    createdHoursAgo: 3 * 24,
     dueInHours: 4 * 24,
-    target: { type: 'groups', groupNames: ['Atlas', 'Charlie'] },
+    submissionType: 'individual',
     confirmations: [
-      { student: 'aarav', hoursAgo: 20 },
-      { student: 'bhavna', hoursAgo: 16 },
-      { student: 'chirag', hoursAgo: 14 },
-      { student: 'harini', hoursAgo: 10 },
-      { student: 'imran', hoursAgo: 8 },
+      { student: 'aarav', hoursAgo: 26 },
+      { student: 'chirag', hoursAgo: 20 },
+      { student: 'diya', hoursAgo: 12 },
     ],
   },
   {
-    key: 'proposal',
-    title: 'Final project proposal',
+    key: 'landingSprint',
+    course: 'web',
+    title: 'Team landing page sprint',
     description:
-      'Submit a one page proposal for the final project. State the problem, the users, the data you will store and the three core screens. Add a simple wireframe sketch and a week by week plan up to the review date. Upload the proposal as Project_Proposal.pdf.',
-    onedriveLink: 'https://1drv.ms/f/s!Ajoineazy-demo-project-proposal',
+      'Build a responsive landing page for the placement portal using semantic HTML and component-based styling. The group leader should upload the deployed link and source archive as Landing_Sprint.zip.',
+    createdHoursAgo: 2 * 24,
+    dueInHours: 2 * 24,
+    submissionType: 'group',
+    groupAcknowledgements: [{ group: 'Atlas Web', hoursAgo: 18 }],
+  },
+  {
+    key: 'scheduling',
+    course: 'os',
+    title: 'CPU scheduling worksheet',
+    description:
+      'Trace FCFS, SJF and Round Robin for the process table shared in the lab. Show the Gantt charts, waiting times and turnaround times, then explain which algorithm suited the workload and why. Upload as Scheduling_Worksheet.pdf.',
     createdHoursAgo: 24,
-    dueInHours: 10 * 24,
-    target: { type: 'all' },
-    confirmations: [
-      { student: 'lavanya', hoursAgo: 5 },
-      { student: 'juhi', hoursAgo: 12 },
-    ],
+    dueInHours: 6,
+    submissionType: 'individual',
+    confirmations: [{ student: 'juhi', hoursAgo: 5 }],
+  },
+  {
+    key: 'syncCaseStudy',
+    course: 'os',
+    title: 'Process synchronisation case study',
+    description:
+      'Choose a classic synchronisation problem, explain the race condition it models and write pseudocode for a semaphore or monitor based solution. The group leader uploads the case study as Synchronisation_CaseStudy.pdf.',
+    createdHoursAgo: 12,
+    dueInHours: 5 * 24,
+    submissionType: 'group',
+    groupAcknowledgements: [{ group: 'Kernel', hoursAgo: 4 }],
   },
 ];
 
@@ -160,7 +244,7 @@ const ASSIGNMENTS: SeedAssignment[] = [
  * transaction, so a failure part way through leaves the previous data intact.
  */
 export async function seedDatabase(pool: Pool, config: SeedConfig): Promise<SeedSummary> {
-  const [adminHash, demoHash] = await Promise.all([
+  const [professorHash, demoHash] = await Promise.all([
     hashPassword(config.seedAdminPassword, config.bcryptRounds),
     hashPassword(config.seedDemoPassword, config.bcryptRounds),
   ]);
@@ -170,15 +254,24 @@ export async function seedDatabase(pool: Pool, config: SeedConfig): Promise<Seed
 
   return withTransaction(pool, async (client) => {
     await client.query(
-      'TRUNCATE TABLE submissions, assignment_groups, assignments, group_members, groups, users RESTART IDENTITY CASCADE',
+      `TRUNCATE TABLE group_acknowledgements, submissions, assignments, group_members, groups,
+         course_enrollments, courses, users RESTART IDENTITY CASCADE`,
     );
 
-    const adminResult = await client.query<{ id: string }>(
+    const primaryProfessor = await client.query<{ id: string }>(
       `INSERT INTO users (full_name, email, student_code, role, password_hash)
-       VALUES ($1, $2, NULL, 'admin', $3) RETURNING id`,
-      [config.seedAdminName, config.seedAdminEmail, adminHash],
+       VALUES ($1, $2, NULL, 'professor', $3) RETURNING id`,
+      [config.seedAdminName, config.seedAdminEmail, professorHash],
     );
-    const adminId = adminResult.rows[0]!.id;
+    const professorIds = new Map<'primary' | 'second', string>();
+    professorIds.set('primary', primaryProfessor.rows[0]!.id);
+
+    const secondProfessor = await client.query<{ id: string }>(
+      `INSERT INTO users (full_name, email, student_code, role, password_hash)
+       VALUES ($1, $2, NULL, 'professor', $3) RETURNING id`,
+      [SECOND_PROFESSOR.fullName, SECOND_PROFESSOR.email, professorHash],
+    );
+    professorIds.set('second', secondProfessor.rows[0]!.id);
 
     const studentIds = new Map<StudentKey, string>();
     for (const student of STUDENTS) {
@@ -189,76 +282,106 @@ export async function seedDatabase(pool: Pool, config: SeedConfig): Promise<Seed
       );
       studentIds.set(student.key, result.rows[0]!.id);
     }
-    const idOf = (key: StudentKey): string => studentIds.get(key)!;
+    const studentId = (key: StudentKey): string => studentIds.get(key)!;
 
-    const GROUP_JOINED_HOURS_AGO = 14 * 24;
-    const groupIds = new Map<string, string>();
-    for (const group of GROUPS) {
+    const courseIds = new Map<CourseKey, string>();
+    for (const course of COURSES) {
       const result = await client.query<{ id: string }>(
-        `INSERT INTO groups (name, owner_id, created_at, updated_at)
-         VALUES ($1, $2, $3, $3) RETURNING id`,
-        [group.name, idOf(group.owner), at(-GROUP_JOINED_HOURS_AGO)],
+        `INSERT INTO courses (code, title, description, professor_id)
+         VALUES ($1, $2, $3, $4) RETURNING id`,
+        [course.code, course.title, course.description, professorIds.get(course.professor)!],
       );
-      const groupId = result.rows[0]!.id;
-      groupIds.set(group.name, groupId);
-
-      await client.query(
-        'INSERT INTO group_members (group_id, student_id, joined_at) VALUES ($1, $2, $3)',
-        [groupId, idOf(group.owner), at(-GROUP_JOINED_HOURS_AGO)],
-      );
-      // Each member joined three hours after the one before, so ownership transfer is predictable.
-      for (const [index, member] of group.members.entries()) {
+      const courseId = result.rows[0]!.id;
+      courseIds.set(course.key, courseId);
+      for (const student of course.students) {
         await client.query(
-          'INSERT INTO group_members (group_id, student_id, joined_at) VALUES ($1, $2, $3)',
-          [groupId, idOf(member), at(-GROUP_JOINED_HOURS_AGO + (index + 1) * 3)],
+          'INSERT INTO course_enrollments (course_id, student_id) VALUES ($1, $2)',
+          [courseId, studentId(student)],
         );
       }
     }
 
-    let confirmationCount = 0;
+    const GROUP_JOINED_HOURS_AGO = 14 * 24;
+    const groupIds = new Map<string, string>();
+    for (const group of GROUPS) {
+      const courseId = courseIds.get(group.course)!;
+      const result = await client.query<{ id: string }>(
+        `INSERT INTO groups (course_id, name, leader_id, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $4) RETURNING id`,
+        [courseId, group.name, studentId(group.leader), at(-GROUP_JOINED_HOURS_AGO)],
+      );
+      const groupId = result.rows[0]!.id;
+      groupIds.set(`${group.course}:${group.name}`, groupId);
+
+      await client.query(
+        `INSERT INTO group_members (group_id, course_id, student_id, joined_at)
+         VALUES ($1, $2, $3, $4)`,
+        [groupId, courseId, studentId(group.leader), at(-GROUP_JOINED_HOURS_AGO)],
+      );
+      for (const [index, member] of group.members.entries()) {
+        await client.query(
+          `INSERT INTO group_members (group_id, course_id, student_id, joined_at)
+           VALUES ($1, $2, $3, $4)`,
+          [groupId, courseId, studentId(member), at(-GROUP_JOINED_HOURS_AGO + (index + 1) * 3)],
+        );
+      }
+    }
+
+    let acknowledgementCount = 0;
     for (const assignment of ASSIGNMENTS) {
+      const courseId = courseIds.get(assignment.course)!;
       const dueDate = at(assignment.dueInHours);
       const created = at(-assignment.createdHoursAgo);
       const result = await client.query<{ id: string }>(
         `INSERT INTO assignments
-           (title, description, due_date, onedrive_link, target_type, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $7) RETURNING id`,
+           (course_id, title, description, due_date, onedrive_link, submission_type, created_by,
+            created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING id`,
         [
+          courseId,
           assignment.title,
           assignment.description,
           dueDate,
-          assignment.onedriveLink,
-          assignment.target.type,
-          adminId,
+          REAL_ONEDRIVE_LINK,
+          assignment.submissionType,
+          professorIds.get(assignment.course === 'os' ? 'second' : 'primary')!,
           created,
         ],
       );
       const assignmentId = result.rows[0]!.id;
 
-      if (assignment.target.type === 'groups') {
-        for (const groupName of assignment.target.groupNames) {
-          await client.query(
-            'INSERT INTO assignment_groups (assignment_id, group_id) VALUES ($1, $2)',
-            [assignmentId, groupIds.get(groupName)!],
-          );
-        }
-      }
-
-      for (const confirmation of assignment.confirmations) {
+      for (const confirmation of assignment.confirmations ?? []) {
         await client.query(
           'INSERT INTO submissions (assignment_id, student_id, confirmed_at) VALUES ($1, $2, $3)',
-          [assignmentId, idOf(confirmation.student), at(-confirmation.hoursAgo)],
+          [assignmentId, studentId(confirmation.student), at(-confirmation.hoursAgo)],
         );
-        confirmationCount += 1;
+        acknowledgementCount += 1;
+      }
+
+      for (const groupAck of assignment.groupAcknowledgements ?? []) {
+        const groupId = groupIds.get(`${assignment.course}:${groupAck.group}`)!;
+        const group = GROUPS.find(
+          (candidate) =>
+            candidate.course === assignment.course && candidate.name === groupAck.group,
+        )!;
+        await client.query(
+          `INSERT INTO group_acknowledgements
+             (assignment_id, group_id, course_id, acknowledged_by, acknowledged_at)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [assignmentId, groupId, courseId, studentId(group.leader), at(-groupAck.hoursAgo)],
+        );
+        acknowledgementCount += 1;
       }
     }
 
     return {
-      adminEmail: config.seedAdminEmail,
+      professorEmail: config.seedAdminEmail,
+      professorCount: 2,
       studentCount: STUDENTS.length,
+      courseCount: COURSES.length,
       groupCount: GROUPS.length,
       assignmentCount: ASSIGNMENTS.length,
-      confirmationCount,
+      acknowledgementCount,
     };
   });
 }
@@ -294,13 +417,19 @@ export async function runSeedFromEnv(): Promise<SeedSummary> {
   }
 }
 
+export function formatSeedSummary(summary: SeedSummary): string {
+  return (
+    `Seeded ${summary.professorCount} professors, ${summary.studentCount} students, ` +
+    `${summary.courseCount} courses, ${summary.groupCount} groups, ` +
+    `${summary.assignmentCount} assignments and ${summary.acknowledgementCount} acknowledgements.`
+  );
+}
+
 if (isDirectRun()) {
   runSeedFromEnv()
     .then((summary) => {
-      console.log(
-        `Seeded ${summary.studentCount} students, ${summary.groupCount} groups, ${summary.assignmentCount} assignments and ${summary.confirmationCount} confirmations.`,
-      );
-      console.log(`Professor sign in: ${summary.adminEmail}`);
+      console.log(formatSeedSummary(summary));
+      console.log(`Professor sign in: ${summary.professorEmail}`);
     })
     .catch((error: unknown) => {
       console.error(error instanceof Error ? error.message : error);

@@ -1,6 +1,6 @@
 import type { RequestHandler } from 'express';
 import { AppError } from '../../lib/errors.js';
-import type { AddMemberInput, GroupNameInput } from './groups.schemas.js';
+import type { AddMemberInput, CreateGroupInput, GroupNameInput } from './groups.schemas.js';
 import type { GroupService } from './groups.service.js';
 
 function requireStudentId(studentId: string | undefined): string {
@@ -9,7 +9,7 @@ function requireStudentId(studentId: string | undefined): string {
 }
 
 export interface GroupController {
-  me: RequestHandler;
+  listMine: RequestHandler;
   create: RequestHandler;
   rename: RequestHandler;
   remove: RequestHandler;
@@ -20,16 +20,17 @@ export interface GroupController {
 
 export function createGroupController(service: GroupService): GroupController {
   return {
-    me: async (req, res) => {
+    listMine: async (req, res) => {
       const studentId = requireStudentId(req.user?.id);
-      const group = await service.getMine(studentId);
-      res.status(200).json({ group });
+      const courseId = req.query.courseId as string | undefined;
+      const groups = await service.listMine(studentId, courseId);
+      res.status(200).json({ groups });
     },
 
     create: async (req, res) => {
       const studentId = requireStudentId(req.user?.id);
-      const { name } = req.body as GroupNameInput;
-      const group = await service.create(studentId, { name });
+      const input = req.body as CreateGroupInput;
+      const group = await service.create(studentId, input);
       res.status(201).json({ group });
     },
 

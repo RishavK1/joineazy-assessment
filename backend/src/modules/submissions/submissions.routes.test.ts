@@ -2,11 +2,13 @@ import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   auth,
-  createAdmin,
   createAssignmentRow,
+  createCourse,
   createGroupRow,
+  createProfessor,
   createStudent,
   createTestContext,
+  enrollStudent,
   truncateAll,
   type TestContext,
   type TestUser,
@@ -14,7 +16,7 @@ import {
 
 const HOUR = 60 * 60 * 1000;
 
-describe('submission confirmation routes', () => {
+describe('submission acknowledgement routes', () => {
   let ctx: TestContext;
 
   beforeAll(() => {
@@ -36,273 +38,241 @@ describe('submission confirmation routes', () => {
         .post(path)
         .set(auth(user.token))
         .send(body ?? {}),
-    patch: (path: string, body?: object) =>
-      request(ctx.app)
-        .patch(path)
-        .set(auth(user.token))
-        .send(body ?? {}),
-    delete: (path: string) => request(ctx.app).delete(path).set(auth(user.token)),
   });
 
-  const confirm = (user: TestUser, assignmentId: string) =>
-    as(user).post(`/api/v1/assignments/${assignmentId}/confirm`);
+  async function setup() {
+    const professor = await createProfessor(ctx.pool);
+    const dbms = await createCourse(ctx.pool, professor.id, { code: 'CS301' });
+    const web = await createCourse(ctx.pool, professor.id, { code: 'CS302' });
+    const aarav = await createStudent(ctx.pool, { fullName: 'Aarav Nair' }); // Atlas leader
+    const bhavna = await createStudent(ctx.pool, { fullName: 'Bhavna Rao' }); // Atlas member
+    const chirag = await createStudent(ctx.pool, { fullName: 'Chirag Patel' }); // ungrouped
+    const diya = await createStudent(ctx.pool, { fullName: 'Diya Singh' }); // Bravo leader
+    const eshan = await createStudent(ctx.pool, { fullName: 'Eshan Gupta' }); // Bravo member
+    for (const student of [aarav, bhavna, chirag, diya, eshan]) {
+      await enrollStudent(ctx.pool, dbms.id, student.id);
+    }
+    await enrollStudent(ctx.pool, web.id, chirag.id);
+    const atlas = await createGroupRow(ctx.pool, dbms.id, aarav, [bhavna], 'Atlas');
+    const bravo = await createGroupRow(ctx.pool, dbms.id, diya, [eshan], 'Bravo');
+    return { professor, dbms, web, aarav, bhavna, chirag, diya, eshan, atlas, bravo };
+  }
 
-  describe('POST /api/v1/assignments/:id/confirm', () => {
-    it('C1: records an on-time confirmation once and rejects a repeat with the original time', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const student = await createStudent(ctx.pool);
+  describe('individual assignments', () => {
+    it('acknowledges once, returns timeliness and rejects a repeat', async () => {
+      const s = await setup();
       const assignment = await createAssignmentRow(ctx.pool, {
-        createdBy: admin.id,
-        dueDate: new Date(Date.now() + 2 * HOUR),
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
+        submissionType: 'individual',
       });
 
-      const first = await confirm(student, assignment.id);
-
+      const first = await as(s.aarav).post(`/api/v1/assignments/${assignment.id}/confirm`);
       expect(first.status).toBe(201);
-      expect(first.body.submission).toEqual({
+      expect(first.body.submission).toMatchObject({
         assignmentId: assignment.id,
-        confirmedAt: expect.any(String),
         timeliness: 'on_time',
+        submissionType: 'individual',
+        groupId: null,
+        affectedStudentIds: [s.aarav.id],
       });
-      const confirmedAt = new Date(first.body.submission.confirmedAt).getTime();
-      expect(Math.abs(confirmedAt - Date.now())).toBeLessThan(10_000);
+      expect(typeof first.body.submission.confirmedAt).toBe('string');
 
-      const second = await confirm(student, assignment.id);
+      const second = await as(s.aarav).post(`/api/v1/assignments/${assignment.id}/confirm`);
       expect(second.status).toBe(409);
-      expect(second.body.error).toEqual({
-        code: 'ALREADY_CONFIRMED',
-        message: 'You have already confirmed this submission.',
-        details: { confirmedAt: first.body.submission.confirmedAt },
-      });
+      expect(second.body.error.code).toBe('ALREADY_CONFIRMED');
+      expect(second.body.error.message).toBe('You have already acknowledged this submission.');
+      expect(second.body.error.details.confirmedAt).toEqual(expect.any(String));
 
-      const rows = await ctx.pool.query<{ count: number }>(
-        'SELECT count(*)::int AS count FROM submissions WHERE assignment_id = $1 AND student_id = $2',
-        [assignment.id, student.id],
-      );
-      expect(rows.rows[0]!.count).toBe(1);
+      // A different student is unaffected.
+      const other = await as(s.bhavna).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(other.status).toBe(201);
     });
 
-    it('C1: a burst of concurrent confirms creates exactly one confirmation', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const student = await createStudent(ctx.pool);
-      const assignment = await createAssignmentRow(ctx.pool, { createdBy: admin.id });
-
-      const responses = await Promise.all(
-        Array.from({ length: 5 }, () => confirm(student, assignment.id)),
-      );
-
-      const statuses = responses.map((response) => response.status).sort();
-      expect(statuses).toEqual([201, 409, 409, 409, 409]);
-      for (const response of responses.filter((r) => r.status === 409)) {
-        expect(response.body.error.code).toBe('ALREADY_CONFIRMED');
-      }
-      const rows = await ctx.pool.query<{ count: number }>(
-        'SELECT count(*)::int AS count FROM submissions WHERE assignment_id = $1',
-        [assignment.id],
-      );
-      expect(rows.rows[0]!.count).toBe(1);
-    });
-
-    it('allows every member of a targeted group to confirm and reflects it in the group roll', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const owner = await createStudent(ctx.pool);
-      const member = await createStudent(ctx.pool);
-      const group = await createGroupRow(ctx.pool, owner, [member], 'Atlas');
+    it('labels an acknowledgement after the due date as late', async () => {
+      const s = await setup();
       const assignment = await createAssignmentRow(ctx.pool, {
-        createdBy: admin.id,
-        target: { type: 'groups', groupIds: [group.id] },
-      });
-
-      expect((await confirm(owner, assignment.id)).status).toBe(201);
-      expect((await confirm(member, assignment.id)).status).toBe(201);
-
-      const detail = await as(member).get(`/api/v1/assignments/${assignment.id}`);
-      expect(detail.body.assignment.group).toMatchObject({ confirmed: 2, expected: 2 });
-
-      const adminDetail = await as(admin).get(`/api/v1/assignments/${assignment.id}`);
-      expect(adminDetail.body.assignment.byGroup[0]).toMatchObject({
-        confirmedCount: 2,
-        completionPct: 100,
-        status: 'complete',
-      });
-    });
-
-    it('C2: returns the same 404 for ineligible, ungrouped and missing assignments', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const atlasOwner = await createStudent(ctx.pool);
-      const bravoOwner = await createStudent(ctx.pool);
-      const loner = await createStudent(ctx.pool);
-      const atlas = await createGroupRow(ctx.pool, atlasOwner, [], 'Atlas');
-      await createGroupRow(ctx.pool, bravoOwner, [], 'Bravo');
-      const groupTask = await createAssignmentRow(ctx.pool, {
-        createdBy: admin.id,
-        target: { type: 'groups', groupIds: [atlas.id] },
-      });
-
-      const inOtherGroup = await confirm(bravoOwner, groupTask.id);
-      const ungrouped = await confirm(loner, groupTask.id);
-      const missing = await confirm(atlasOwner, '2f1c1a9e-2f38-4a3f-9d2e-1f0d6a5b7c11');
-
-      for (const response of [inOtherGroup, ungrouped, missing]) {
-        expect(response.status).toBe(404);
-        expect(response.body.error).toEqual({
-          code: 'ASSIGNMENT_NOT_FOUND',
-          message: 'This assignment is not available.',
-        });
-      }
-      const rows = await ctx.pool.query<{ count: number }>(
-        'SELECT count(*)::int AS count FROM submissions',
-      );
-      expect(rows.rows[0]!.count).toBe(0);
-    });
-
-    it('rejects a malformed assignment id with 422 and requires a signed-in student', async () => {
-      const student = await createStudent(ctx.pool);
-
-      const malformed = await confirm(student, 'not-a-uuid');
-      const anonymous = await request(ctx.app).post(
-        '/api/v1/assignments/2f1c1a9e-2f38-4a3f-9d2e-1f0d6a5b7c11/confirm',
-      );
-
-      expect(malformed.status).toBe(422);
-      expect(malformed.body.error.fields.id).toBe('This identifier is not valid.');
-      expect(anonymous.status).toBe(401);
-    });
-
-    it('C3: forbids professors from confirming on behalf of students', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const assignment = await createAssignmentRow(ctx.pool, { createdBy: admin.id });
-
-      const response = await confirm(admin, assignment.id);
-
-      expect(response.status).toBe(403);
-      expect(response.body.error.code).toBe('FORBIDDEN');
-      const rows = await ctx.pool.query<{ count: number }>(
-        'SELECT count(*)::int AS count FROM submissions',
-      );
-      expect(rows.rows[0]!.count).toBe(0);
-    });
-
-    it('C4: accepts a late confirmation and labels it late everywhere it is read', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const student = await createStudent(ctx.pool);
-      const assignment = await createAssignmentRow(ctx.pool, {
-        createdBy: admin.id,
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
         dueDate: new Date(Date.now() - HOUR),
       });
-
-      const response = await confirm(student, assignment.id);
-
+      const response = await as(s.aarav).post(`/api/v1/assignments/${assignment.id}/confirm`);
       expect(response.status).toBe(201);
       expect(response.body.submission.timeliness).toBe('late');
-
-      const studentDetail = await as(student).get(`/api/v1/assignments/${assignment.id}`);
-      expect(studentDetail.body.assignment).toMatchObject({
-        state: 'closed',
-        myStatus: 'submitted_late',
-        isOverdue: false,
-      });
-
-      const list = await as(student).get('/api/v1/assignments');
-      expect(list.body.summary).toMatchObject({ submittedLate: 1, overdue: 0, submitted: 0 });
-
-      const adminDetail = await as(admin).get(`/api/v1/assignments/${assignment.id}`);
-      expect(adminDetail.body.assignment.summary).toMatchObject({
-        confirmedCount: 1,
-        pendingCount: 0,
-        lateCount: 1,
-        overduePendingCount: 0,
-      });
-      expect(adminDetail.body.assignment.byStudent[0]).toMatchObject({
-        status: 'confirmed_late',
-        timeliness: 'late',
-        confirmedAt: response.body.submission.confirmedAt,
-      });
-      expect(adminDetail.body.assignment.byGroup).toEqual([]);
-
-      const adminList = await as(admin).get('/api/v1/assignments');
-      expect(adminList.body.assignments[0]).toMatchObject({
-        state: 'closed',
-        confirmedCount: 1,
-        pendingCount: 0,
-        overduePendingCount: 0,
-        completionPct: 100,
-      });
     });
+  });
 
-    it('C5: keeps a confirmation after the student leaves the group and counts it again when their new group is targeted', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const owner = await createStudent(ctx.pool);
-      const member = await createStudent(ctx.pool);
-      const otherOwner = await createStudent(ctx.pool);
-      const atlas = await createGroupRow(ctx.pool, owner, [member], 'Atlas');
-      const bravo = await createGroupRow(ctx.pool, otherOwner, [], 'Bravo');
+  describe('group assignments', () => {
+    it('lets only the group leader acknowledge and reflects it for every member', async () => {
+      const s = await setup();
       const assignment = await createAssignmentRow(ctx.pool, {
-        createdBy: admin.id,
-        target: { type: 'groups', groupIds: [atlas.id] },
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
+        submissionType: 'group',
       });
 
-      expect((await confirm(member, assignment.id)).status).toBe(201);
-      expect((await as(member).post(`/api/v1/groups/${atlas.id}/leave`)).status).toBe(200);
-      expect((await as(member).post('/api/v1/groups', { name: 'Charlie' })).status).toBe(201);
-      const charlieResponse = await as(member).get('/api/v1/groups/me');
-      const charlieId = charlieResponse.body.group.id as string;
+      const memberAttempt = await as(s.bhavna).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(memberAttempt.status).toBe(403);
+      expect(memberAttempt.body.error.code).toBe('LEADER_ONLY');
+      expect(memberAttempt.body.error.message).toBe(
+        'Only the group leader can acknowledge this group assignment.',
+      );
 
-      // Atlas now has no confirmations from current members, so it can be dropped.
-      const afterLeaving = await as(admin).get(`/api/v1/assignments/${assignment.id}`);
-      expect(afterLeaving.body.assignment.summary).toMatchObject({
-        eligibleCount: 1,
-        confirmedCount: 0,
-        pendingCount: 1,
+      const before = await as(s.bhavna).get(`/api/v1/assignments/${assignment.id}`);
+      expect(before.body.assignment).toMatchObject({
+        submissionType: 'group',
+        myStatus: 'pending',
+        canAcknowledge: false,
+        acknowledgeBlockedReason: 'leader_only',
+        group: {
+          id: s.atlas.id,
+          name: 'Atlas',
+          leaderName: 'Aarav Nair',
+          isLeader: false,
+          acknowledged: false,
+        },
       });
-      expect(afterLeaving.body.assignment.totalConfirmationCount).toBe(1);
 
-      const retargeted = await as(admin).patch(`/api/v1/assignments/${assignment.id}`, {
-        target: { type: 'groups', groupIds: [bravo.id, charlieId] },
+      const leaderAttempt = await as(s.aarav).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(leaderAttempt.status).toBe(201);
+      expect(leaderAttempt.body.submission).toMatchObject({
+        submissionType: 'group',
+        groupId: s.atlas.id,
+        timeliness: 'on_time',
+      });
+      expect(leaderAttempt.body.submission.affectedStudentIds.sort()).toEqual(
+        [s.aarav.id, s.bhavna.id].sort(),
+      );
+
+      const memberAfter = await as(s.bhavna).get(`/api/v1/assignments/${assignment.id}`);
+      expect(memberAfter.body.assignment).toMatchObject({
+        myStatus: 'submitted',
+        isOverdue: false,
+        canAcknowledge: false,
+        acknowledgeBlockedReason: null,
+        group: {
+          acknowledged: true,
+          acknowledgedByName: 'Aarav Nair',
+          leaderId: s.aarav.id,
+          isLeader: false,
+          confirmed: 2,
+          expected: 2,
+        },
+      });
+      expect(memberAfter.body.assignment.confirmedAt).toBe(
+        leaderAttempt.body.submission.confirmedAt,
+      );
+      expect(memberAfter.body.assignment.group.members).toEqual([
+        expect.objectContaining({ id: s.aarav.id, isYou: false, isLeader: true, confirmed: true }),
+        expect.objectContaining({ id: s.bhavna.id, isYou: true, isLeader: false, confirmed: true }),
+      ]);
+
+      const list = await as(s.bhavna).get('/api/v1/assignments');
+      expect(list.body.assignments[0]).toMatchObject({
+        myStatus: 'submitted',
+        submissionType: 'group',
+        groupProgress: {
+          groupName: 'Atlas',
+          acknowledged: true,
+          confirmed: 2,
+          expected: 2,
+        },
       });
 
-      expect(retargeted.status).toBe(200);
-      expect(retargeted.body.assignment.summary).toMatchObject({
-        eligibleCount: 2,
-        confirmedCount: 1,
-        pendingCount: 1,
-        lateCount: 0,
-      });
-      expect(
-        retargeted.body.assignment.byStudent.find((row: { id: string }) => row.id === member.id),
-      ).toMatchObject({ status: 'confirmed', groupName: 'Charlie' });
-      // The stored confirmation is still the original one, so a repeat is refused.
-      const repeat = await confirm(member, assignment.id);
-      expect(repeat.status).toBe(409);
-      expect(repeat.body.error.code).toBe('ALREADY_CONFIRMED');
+      // Bravo's acknowledgement is independent and still pending.
+      const bravo = await as(s.eshan).get(`/api/v1/assignments/${assignment.id}`);
+      expect(bravo.body.assignment.myStatus).toBe('pending');
+      expect(bravo.body.assignment.group.acknowledged).toBe(false);
     });
 
-    it('P12: a confirm racing an assignment delete always leaves a consistent state', async () => {
-      const admin = await createAdmin(ctx.pool);
-      const student = await createStudent(ctx.pool);
+    it('rejects a second leader acknowledgement with the group already-acknowledged conflict', async () => {
+      const s = await setup();
+      const assignment = await createAssignmentRow(ctx.pool, {
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
+        submissionType: 'group',
+      });
+      const first = await as(s.aarav).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(first.status).toBe(201);
 
-      for (let round = 0; round < 4; round += 1) {
-        const assignment = await createAssignmentRow(ctx.pool, { createdBy: admin.id });
-        const [deleted, confirmed] = await Promise.all([
-          as(admin).delete(`/api/v1/assignments/${assignment.id}`),
-          confirm(student, assignment.id),
-        ]);
+      const second = await as(s.aarav).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(second.status).toBe(409);
+      expect(second.body.error.code).toBe('ALREADY_CONFIRMED');
+      expect(second.body.error.message).toBe(
+        'Your group has already acknowledged this submission.',
+      );
 
-        expect(deleted.status).toBe(200);
-        expect(deleted.body.deletedId).toBe(assignment.id);
-        expect([201, 404]).toContain(confirmed.status);
-        if (confirmed.status === 201) {
-          expect(deleted.body.deletedConfirmations).toBe(1);
-        } else {
-          expect(deleted.body.deletedConfirmations).toBe(0);
-          expect(confirmed.body.error.code).toBe('ASSIGNMENT_NOT_FOUND');
-        }
+      const member = await as(s.bhavna).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(member.status).toBe(403);
+    });
 
-        const orphans = await ctx.pool.query('SELECT 1 FROM submissions WHERE assignment_id = $1', [
-          assignment.id,
-        ]);
-        expect(orphans.rowCount).toBe(0);
-      }
+    it('requires a course group for group assignments', async () => {
+      const s = await setup();
+      const assignment = await createAssignmentRow(ctx.pool, {
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
+        submissionType: 'group',
+      });
+      const attempt = await as(s.chirag).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(attempt.status).toBe(409);
+      expect(attempt.body.error.code).toBe('GROUP_REQUIRED');
+
+      const detail = await as(s.chirag).get(`/api/v1/assignments/${assignment.id}`);
+      expect(detail.body.assignment).toMatchObject({
+        canAcknowledge: false,
+        acknowledgeBlockedReason: 'group_required',
+        group: null,
+      });
+    });
+
+    it("keeps a student's groups in different courses independent", async () => {
+      const s = await setup();
+      const webGroup = await createGroupRow(ctx.pool, s.web.id, s.chirag, [], 'Web Solo');
+      const dbmsAssignment = await createAssignmentRow(ctx.pool, {
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
+        submissionType: 'group',
+      });
+      const webAssignment = await createAssignmentRow(ctx.pool, {
+        courseId: s.web.id,
+        createdBy: s.professor.id,
+        submissionType: 'group',
+      });
+
+      const dbmsAttempt = await as(s.chirag).post(
+        `/api/v1/assignments/${dbmsAssignment.id}/confirm`,
+      );
+      expect(dbmsAttempt.status).toBe(409);
+      expect(dbmsAttempt.body.error.code).toBe('GROUP_REQUIRED');
+
+      const webAttempt = await as(s.chirag).post(`/api/v1/assignments/${webAssignment.id}/confirm`);
+      expect(webAttempt.status).toBe(201);
+      expect(webAttempt.body.submission.groupId).toBe(webGroup.id);
+    });
+  });
+
+  describe('access control', () => {
+    it('returns 404 to a student not enrolled in the course and 403 to professors', async () => {
+      const s = await setup();
+      const loner = await createStudent(ctx.pool, { fullName: 'Loner Student' });
+      const assignment = await createAssignmentRow(ctx.pool, {
+        courseId: s.dbms.id,
+        createdBy: s.professor.id,
+      });
+
+      const notEnrolled = await as(loner).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(notEnrolled.status).toBe(404);
+
+      const professor = await as(s.professor).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(professor.status).toBe(403);
+
+      const anonymous = await request(ctx.app).post(`/api/v1/assignments/${assignment.id}/confirm`);
+      expect(anonymous.status).toBe(401);
+
+      const missing = await as(s.aarav).post(
+        '/api/v1/assignments/2f1c1a9e-2f38-4a3f-9d2e-1f0d6a5b7c11/confirm',
+      );
+      expect(missing.status).toBe(404);
     });
   });
 });

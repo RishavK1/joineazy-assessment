@@ -49,7 +49,8 @@ export function createTestContext(overrides: Partial<AppConfig> = {}): TestConte
 
 export async function truncateAll(pool: Pool): Promise<void> {
   await pool.query(
-    'TRUNCATE TABLE submissions, assignment_groups, assignments, group_members, groups, users RESTART IDENTITY CASCADE',
+    `TRUNCATE TABLE group_acknowledgements, submissions, assignments, group_members, groups,
+       course_enrollments, courses, users RESTART IDENTITY CASCADE`,
   );
 }
 
@@ -66,7 +67,7 @@ export interface TestUser {
   email: string;
   studentCode: string | null;
   password: string;
-  role: 'student' | 'admin';
+  role: 'student' | 'professor';
   token: string;
 }
 
@@ -102,7 +103,7 @@ export async function createStudent(
   };
 }
 
-export async function createAdmin(
+export async function createProfessor(
   pool: Pool,
   overrides: Partial<{ fullName: string; email: string; password: string }> = {},
 ): Promise<TestUser> {
@@ -113,7 +114,7 @@ export async function createAdmin(
   const passwordHash = await hashPassword(password, 4);
   const result = await pool.query<{ id: string }>(
     `INSERT INTO users (full_name, email, student_code, role, password_hash)
-     VALUES ($1, $2, NULL, 'admin', $3) RETURNING id`,
+     VALUES ($1, $2, NULL, 'professor', $3) RETURNING id`,
     [fullName, email, passwordHash],
   );
   const id = result.rows[0]!.id;
@@ -123,57 +124,94 @@ export async function createAdmin(
     email,
     studentCode: null,
     password,
-    role: 'admin',
-    token: signToken({ id, role: 'admin' }, testConfig()),
+    role: 'professor',
+    token: signToken({ id, role: 'professor' }, testConfig()),
   };
+}
+
+export interface TestCourse {
+  id: string;
+  code: string;
+  title: string;
+}
+
+export async function createCourse(
+  pool: Pool,
+  professorId: string,
+  overrides: Partial<{ code: string; title: string; description: string }> = {},
+): Promise<TestCourse> {
+  const n = nextSequence();
+  const code = overrides.code ?? `CS${300 + n}`;
+  const title = overrides.title ?? `Course ${n}`;
+  const result = await pool.query<TestCourse>(
+    `INSERT INTO courses (code, title, description, professor_id)
+     VALUES ($1, $2, $3, $4) RETURNING id, code, title`,
+    [code, title, overrides.description ?? 'Course description', professorId],
+  );
+  return result.rows[0]!;
+}
+
+export async function enrollStudent(
+  pool: Pool,
+  courseId: string,
+  studentId: string,
+): Promise<void> {
+  await pool.query(
+    'INSERT INTO course_enrollments (course_id, student_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [courseId, studentId],
+  );
 }
 
 export interface TestGroup {
   id: string;
   name: string;
-  ownerId: string;
+  leaderId: string;
+  courseId: string;
 }
 
 export async function createGroupRow(
   pool: Pool,
-  owner: { id: string },
+  courseId: string,
+  leader: { id: string },
   members: Array<{ id: string }> = [],
   name?: string,
 ): Promise<TestGroup> {
   const n = nextSequence();
   const groupName = name ?? `Group ${n}`;
   const result = await pool.query<{ id: string }>(
-    'INSERT INTO groups (name, owner_id) VALUES ($1, $2) RETURNING id',
-    [groupName, owner.id],
+    'INSERT INTO groups (course_id, name, leader_id) VALUES ($1, $2, $3) RETURNING id',
+    [courseId, groupName, leader.id],
   );
   const id = result.rows[0]!.id;
-  await pool.query('INSERT INTO group_members (group_id, student_id) VALUES ($1, $2)', [
-    id,
-    owner.id,
-  ]);
+  await pool.query(
+    'INSERT INTO group_members (group_id, course_id, student_id) VALUES ($1, $2, $3)',
+    [id, courseId, leader.id],
+  );
   for (const member of members) {
-    if (member.id === owner.id) continue;
-    await pool.query('INSERT INTO group_members (group_id, student_id) VALUES ($1, $2)', [
-      id,
-      member.id,
-    ]);
+    if (member.id === leader.id) continue;
+    await pool.query(
+      'INSERT INTO group_members (group_id, course_id, student_id) VALUES ($1, $2, $3)',
+      [id, courseId, member.id],
+    );
   }
-  return { id, name: groupName, ownerId: owner.id };
+  return { id, name: groupName, leaderId: leader.id, courseId };
 }
 
 export interface TestAssignmentInput {
+  courseId: string;
   createdBy: string;
   title?: string;
   description?: string;
   dueDate?: Date;
   onedriveLink?: string;
-  target?: { type: 'all' } | { type: 'groups'; groupIds: string[] };
+  submissionType?: 'individual' | 'group';
 }
 
 export interface TestAssignment {
   id: string;
   title: string;
   dueDate: Date;
+  courseId: string;
 }
 
 export async function createAssignmentRow(
@@ -183,29 +221,22 @@ export async function createAssignmentRow(
   const n = nextSequence();
   const title = input.title ?? `Assignment ${n}`;
   const dueDate = input.dueDate ?? new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
-  const target = input.target ?? { type: 'all' };
+  const submissionType = input.submissionType ?? 'individual';
   const result = await pool.query<{ id: string }>(
-    `INSERT INTO assignments (title, description, due_date, onedrive_link, target_type, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    `INSERT INTO assignments
+       (course_id, title, description, due_date, onedrive_link, submission_type, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
     [
+      input.courseId,
       title,
       input.description ?? 'Read the brief and upload your work to OneDrive.',
       dueDate,
       input.onedriveLink ?? 'https://1drv.ms/f/s!demo-link',
-      target.type,
+      submissionType,
       input.createdBy,
     ],
   );
-  const id = result.rows[0]!.id;
-  if (target.type === 'groups') {
-    for (const groupId of target.groupIds) {
-      await pool.query('INSERT INTO assignment_groups (assignment_id, group_id) VALUES ($1, $2)', [
-        id,
-        groupId,
-      ]);
-    }
-  }
-  return { id, title, dueDate };
+  return { id: result.rows[0]!.id, title, dueDate, courseId: input.courseId };
 }
 
 export async function recordSubmission(
@@ -217,6 +248,30 @@ export async function recordSubmission(
   await pool.query(
     'INSERT INTO submissions (assignment_id, student_id, confirmed_at) VALUES ($1, $2, COALESCE($3, now()))',
     [assignmentId, studentId, confirmedAt ?? null],
+  );
+}
+
+export async function recordGroupAcknowledgement(
+  pool: Pool,
+  input: {
+    assignmentId: string;
+    groupId: string;
+    courseId: string;
+    acknowledgedBy: string;
+    acknowledgedAt?: Date;
+  },
+): Promise<void> {
+  await pool.query(
+    `INSERT INTO group_acknowledgements
+       (assignment_id, group_id, course_id, acknowledged_by, acknowledged_at)
+     VALUES ($1, $2, $3, $4, COALESCE($5, now()))`,
+    [
+      input.assignmentId,
+      input.groupId,
+      input.courseId,
+      input.acknowledgedBy,
+      input.acknowledgedAt ?? null,
+    ],
   );
 }
 

@@ -11,21 +11,21 @@ export const STUDENT_STATUSES = [
 ] as const;
 export type StudentProgressStatus = (typeof STUDENT_STATUSES)[number];
 
-/** Empty strings arrive from cleared search boxes; treat them as "no filter". */
-const optionalQueryString = (max: number, message: string) =>
-  z.preprocess(
-    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
-    z.string().trim().max(max, message).optional(),
-  );
+const optionalUuid = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  uuidSchema.optional(),
+);
+
+export const analyticsFilterQuerySchema = z.object({
+  courseId: optionalUuid,
+});
 
 export const studentsQuerySchema = z.object({
-  search: optionalQueryString(100, 'Search with 100 characters or fewer.').transform((value) =>
-    value === '' ? undefined : value,
+  search: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().max(100, 'Search with 100 characters or fewer.').optional(),
   ),
-  groupId: z.preprocess(
-    (value) => (value === '' ? undefined : value),
-    z.union([uuidSchema, z.literal('none')], { error: 'Choose a group or no group.' }).optional(),
-  ),
+  courseId: optionalUuid,
   status: z.preprocess(
     (value) => (value === '' ? undefined : value),
     z.enum(STUDENT_STATUSES, { error: 'Choose a valid student status.' }).optional(),
@@ -44,3 +44,4 @@ export const studentsQuerySchema = z.object({
 });
 
 export type StudentsQuery = z.infer<typeof studentsQuerySchema>;
+export type AnalyticsFilterQuery = z.infer<typeof analyticsFilterQuerySchema>;

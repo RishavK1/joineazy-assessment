@@ -4,7 +4,9 @@ import { validate } from '../../middleware/validate.js';
 import { createGroupController } from './groups.controller.js';
 import {
   addMemberBodySchema,
+  createGroupBodySchema,
   groupIdParamsSchema,
+  groupListQuerySchema,
   groupMemberParamsSchema,
   groupNameBodySchema,
 } from './groups.schemas.js';
@@ -21,8 +23,8 @@ export function createGroupRouter({ service, authenticate }: GroupRouterDeps): R
   const controller = createGroupController(service);
   const studentOnly = [authenticate, authorize('student')];
 
-  router.get('/me', ...studentOnly, controller.me);
-  router.post('/', ...studentOnly, validate({ body: groupNameBodySchema }), controller.create);
+  router.get('/me', ...studentOnly, validate({ query: groupListQuerySchema }), controller.listMine);
+  router.post('/', ...studentOnly, validate({ body: createGroupBodySchema }), controller.create);
   router.patch(
     '/:id',
     ...studentOnly,

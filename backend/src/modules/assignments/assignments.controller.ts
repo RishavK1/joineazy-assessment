@@ -25,18 +25,22 @@ export function createAssignmentController(
   return {
     list: async (req, res) => {
       const user = requireUser(req);
-      if (user.role === 'admin') {
-        res.status(200).json({ assignments: await assignments.listForAdmin() });
+      if (user.role === 'professor') {
+        const courseId = req.query.courseId as string | undefined;
+        res.status(200).json({
+          assignments: await assignments.listForProfessor(user.id, courseId),
+        });
         return;
       }
-      res.status(200).json(await assignments.listForStudent(user.id));
+      const courseId = req.query.courseId as string | undefined;
+      res.status(200).json(await assignments.listForStudent(user.id, courseId));
     },
 
     detail: async (req, res) => {
       const user = requireUser(req);
       const id = req.params.id as string;
-      if (user.role === 'admin') {
-        res.status(200).json({ assignment: await assignments.detailForAdmin(id) });
+      if (user.role === 'professor') {
+        res.status(200).json({ assignment: await assignments.detailForProfessor(user.id, id) });
         return;
       }
       res.status(200).json({ assignment: await assignments.detailForStudent(user.id, id) });
@@ -49,13 +53,18 @@ export function createAssignmentController(
     },
 
     update: async (req, res) => {
-      const id = req.params.id as string;
-      const assignment = await assignments.update(id, req.body as UpdateAssignmentInput);
+      const user = requireUser(req);
+      const assignment = await assignments.update(
+        user.id,
+        req.params.id as string,
+        req.body as UpdateAssignmentInput,
+      );
       res.status(200).json({ assignment });
     },
 
     remove: async (req, res) => {
-      const result = await assignments.remove(req.params.id as string);
+      const user = requireUser(req);
+      const result = await assignments.remove(user.id, req.params.id as string);
       res.status(200).json(result);
     },
 
