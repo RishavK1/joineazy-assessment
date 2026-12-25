@@ -1,4 +1,4 @@
-export type Role = 'student' | 'admin';
+export type Role = 'student' | 'professor';
 
 export interface User {
   id: string;
@@ -30,6 +30,59 @@ export interface LoginInput {
   password: string;
 }
 
+/* Shared */
+
+export interface CourseRef {
+  id: string;
+  code: string;
+  title: string;
+}
+
+export type SubmissionType = 'individual' | 'group';
+export type AssignmentState = 'active' | 'closed';
+export type Timeliness = 'on_time' | 'late';
+export type StudentAssignmentStatus = 'pending' | 'submitted' | 'submitted_late';
+export type GroupRollStatus = 'complete' | 'in_progress' | 'not_started' | 'none';
+export type StudentProgressStatus = 'confirmed' | 'confirmed_late' | 'pending' | 'overdue';
+export type StudentListStatus = 'complete' | 'in_progress' | 'not_started' | 'no_assignments';
+
+/* Courses */
+
+export interface StudentCourse {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  professorId: string;
+  professorName: string;
+  assignmentCount: number;
+  acknowledgedCount: number;
+  pendingCount: number;
+  overduePendingCount: number;
+  completionPct: number;
+  group: { id: string; name: string; isLeader: boolean } | null;
+}
+
+export interface ProfessorCourse {
+  id: string;
+  code: string;
+  title: string;
+  description: string;
+  professorId: string;
+  professorName: string;
+  assignmentCount: number;
+  activeAssignmentCount: number;
+  studentCount: number;
+  groupCount: number;
+  acknowledgedCount: number;
+  expectedCount: number;
+  pendingCount: number;
+  overduePendingCount: number;
+  completionPct: number;
+}
+
+export type Course = StudentCourse | ProfessorCourse;
+
 /* Groups */
 
 export interface GroupMember {
@@ -37,17 +90,18 @@ export interface GroupMember {
   fullName: string;
   email: string;
   studentCode: string | null;
-  isOwner: boolean;
+  isLeader: boolean;
   joinedAt: string;
 }
 
 export interface Group {
   id: string;
   name: string;
-  ownerId: string;
+  courseId: string;
+  course: CourseRef;
+  leaderId: string;
+  leaderName: string;
   createdAt: string;
-  targetedAssignmentCount: number;
-  confirmedOnTargetedCount: number;
   members: GroupMember[];
 }
 
@@ -62,24 +116,14 @@ export interface AddedMember {
 export interface LeaveGroupResponse {
   left: true;
   groupDeleted: boolean;
-  newOwnerId: string | null;
-  releasedAssignmentCount: number;
-  releasedConfirmationCount: number;
+  newLeaderId: string | null;
 }
 
 export interface DeleteGroupResponse {
   deletedGroupId: string;
-  releasedAssignmentCount: number;
-  releasedConfirmationCount: number;
 }
 
-/* Assignments */
-
-export type TargetType = 'all' | 'groups';
-export type AssignmentState = 'active' | 'closed';
-export type Timeliness = 'on_time' | 'late';
-
-export type StudentAssignmentStatus = 'pending' | 'submitted' | 'submitted_late';
+/* Student assignments */
 
 export interface StudentAssignmentListItem {
   id: string;
@@ -89,13 +133,18 @@ export interface StudentAssignmentListItem {
   myStatus: StudentAssignmentStatus;
   confirmedAt: string | null;
   isOverdue: boolean;
-  targetType: TargetType;
-  groupProgress: { confirmed: number; expected: number } | null;
+  submissionType: SubmissionType;
+  course: CourseRef;
+  groupProgress: {
+    confirmed: number;
+    expected: number;
+    acknowledged: boolean;
+    groupName: string;
+  } | null;
 }
 
 export interface StudentAssignmentsResponse {
   assignments: StudentAssignmentListItem[];
-  hiddenCount: number;
   summary: {
     total: number;
     submitted: number;
@@ -109,6 +158,7 @@ export interface StudentGroupMemberRoll {
   id: string;
   fullName: string;
   isYou: boolean;
+  isLeader: boolean;
   confirmed: boolean;
   confirmedAt: string | null;
   timeliness: Timeliness | null;
@@ -121,28 +171,38 @@ export interface StudentAssignmentDetail {
   dueDate: string;
   onedriveLink: string;
   state: AssignmentState;
-  targetType: TargetType;
-  targetGroupName: string | null;
+  submissionType: SubmissionType;
+  course: CourseRef & { professorName: string };
   myStatus: StudentAssignmentStatus;
   confirmedAt: string | null;
   isOverdue: boolean;
+  canAcknowledge: boolean;
+  acknowledgeBlockedReason: 'leader_only' | 'group_required' | null;
   group: null | {
     id: string;
     name: string;
+    leaderId: string;
+    leaderName: string;
+    isLeader: boolean;
+    acknowledged: boolean;
+    acknowledgedAt: string | null;
+    acknowledgedBy: string | null;
+    acknowledgedByName: string | null;
     confirmed: number;
     expected: number;
     members: StudentGroupMemberRoll[];
   };
 }
 
-export interface AdminAssignmentListItem {
+/* Professor assignments */
+
+export interface ProfessorAssignmentListItem {
   id: string;
   title: string;
   dueDate: string;
   state: AssignmentState;
-  targetType: TargetType;
-  targetGroupCount: number;
-  targetGroupNames: string[];
+  submissionType: SubmissionType;
+  course: CourseRef;
   eligibleCount: number;
   confirmedCount: number;
   pendingCount: number;
@@ -151,29 +211,48 @@ export interface AdminAssignmentListItem {
   createdAt: string;
 }
 
-export interface AdminAssignmentsResponse {
-  assignments: AdminAssignmentListItem[];
+export interface ProfessorAssignmentsResponse {
+  assignments: ProfessorAssignmentListItem[];
 }
 
-export type GroupRollStatus = 'complete' | 'in_progress' | 'not_started' | 'none';
-export type StudentProgressStatus = 'confirmed' | 'confirmed_late' | 'pending' | 'overdue';
+export interface ProfessorGroupProgressRow {
+  groupId: string;
+  name: string;
+  leaderName: string;
+  memberCount: number;
+  eligibleCount: number;
+  confirmedCount: number;
+  completionPct: number;
+  status: GroupRollStatus;
+  acknowledgedAt: string | null;
+  acknowledgedByName: string | null;
+}
 
-export interface AdminAssignmentDetail {
+export interface ProfessorStudentProgressRow {
+  id: string;
+  fullName: string;
+  studentCode: string | null;
+  email: string;
+  groupId: string | null;
+  groupName: string | null;
+  status: StudentProgressStatus;
+  confirmedAt: string | null;
+  timeliness: Timeliness | null;
+}
+
+export interface ProfessorAssignmentDetail {
   id: string;
   title: string;
   description: string;
   dueDate: string;
   onedriveLink: string;
   state: AssignmentState;
-  targetType: TargetType;
+  submissionType: SubmissionType;
+  course: CourseRef;
   createdAt: string;
   updatedAt: string;
-  targets: {
-    type: TargetType;
-    groups: Array<{ id: string; name: string; memberCount: number; confirmedCount: number }>;
-  };
-  groupConfirmations: Array<{ groupId: string; confirmedCount: number }>;
-  totalConfirmationCount: number;
+  hasAcknowledgements: boolean;
+  totalAcknowledgementCount: number;
   summary: {
     eligibleCount: number;
     confirmedCount: number;
@@ -182,54 +261,28 @@ export interface AdminAssignmentDetail {
     overduePendingCount: number;
     completionPct: number;
   };
-  byGroup: Array<{
-    groupId: string;
-    name: string;
-    memberCount: number;
-    eligibleCount: number;
-    confirmedCount: number;
-    completionPct: number;
-    status: GroupRollStatus;
-  }>;
-  byStudent: Array<{
-    id: string;
-    fullName: string;
-    studentCode: string | null;
-    email: string;
-    groupId: string | null;
-    groupName: string | null;
-    status: StudentProgressStatus;
-    confirmedAt: string | null;
-    timeliness: Timeliness | null;
-  }>;
+  byGroup: ProfessorGroupProgressRow[];
+  byStudent: ProfessorStudentProgressRow[];
 }
 
-export interface AdminAssignmentResponse {
-  assignment: AdminAssignmentDetail;
-}
-
-export interface AssignmentTargetInput {
-  type: 'all';
-}
-
-export interface AssignmentGroupsTargetInput {
-  type: 'groups';
-  groupIds: string[];
+export interface ProfessorAssignmentResponse {
+  assignment: ProfessorAssignmentDetail;
 }
 
 export interface CreateAssignmentInput {
+  courseId: string;
   title: string;
   description: string;
   dueDate: string;
   onedriveLink: string;
-  target: AssignmentTargetInput | AssignmentGroupsTargetInput;
+  submissionType: SubmissionType;
 }
 
 export type UpdateAssignmentInput = Partial<CreateAssignmentInput>;
 
 export interface DeleteAssignmentResponse {
   deletedId: string;
-  deletedConfirmations: number;
+  deletedAcknowledgements: number;
 }
 
 export interface ConfirmSubmissionResponse {
@@ -237,13 +290,17 @@ export interface ConfirmSubmissionResponse {
     assignmentId: string;
     confirmedAt: string;
     timeliness: Timeliness;
+    submissionType: SubmissionType;
+    groupId: string | null;
+    affectedStudentIds: string[];
   };
 }
 
-/* Admin analytics */
+/* Professor analytics */
 
-export interface AdminOverview {
+export interface ProfessorOverview {
   counts: {
+    courses: number;
     students: number;
     groups: number;
     assignments: number;
@@ -253,6 +310,7 @@ export interface AdminOverview {
   dueSoon: Array<{
     id: string;
     title: string;
+    course: CourseRef;
     dueDate: string;
     pendingCount: number;
     eligibleCount: number;
@@ -260,92 +318,95 @@ export interface AdminOverview {
   attentionGroups: Array<{
     id: string;
     name: string;
+    courseCode: string;
     memberCount: number;
     pendingCount: number;
     overduePendingCount: number;
   }>;
   recentConfirmations: Array<{
     submissionId: string;
-    studentName: string;
+    actorName: string;
+    groupLabel: string | null;
     assignmentId: string;
     assignmentTitle: string;
+    courseCode: string;
     confirmedAt: string;
     timeliness: Timeliness;
   }>;
 }
 
-export interface AdminGroupMember {
+export interface ProfessorGroupMember {
   id: string;
   fullName: string;
   email: string;
   studentCode: string | null;
+  isLeader: boolean;
 }
 
-export interface AdminGroupListItem {
+export interface ProfessorGroupListItem {
   id: string;
   name: string;
-  ownerName: string;
+  course: CourseRef;
+  leaderName: string;
   memberCount: number;
   createdAt: string;
-  targetedAssignmentCount: number;
   expectedConfirmations: number;
   confirmedCount: number;
   pendingCount: number;
   overduePendingCount: number;
   completionPct: number;
-  members: AdminGroupMember[];
+  members: ProfessorGroupMember[];
 }
 
-export interface AdminGroupsResponse {
-  groups: AdminGroupListItem[];
+export interface ProfessorGroupsResponse {
+  groups: ProfessorGroupListItem[];
 }
 
-export type StudentListStatus = 'complete' | 'in_progress' | 'not_started' | 'no_assignments';
-
-export interface AdminStudentListItem {
+export interface ProfessorStudentListItem {
   id: string;
   fullName: string;
   studentCode: string | null;
   email: string;
-  groupId: string | null;
-  groupName: string | null;
+  courseCount: number;
   eligibleCount: number;
   confirmedCount: number;
   completionPct: number;
   status: StudentListStatus;
 }
 
-export interface AdminStudentsQuery {
+export interface ProfessorStudentsQuery {
   search?: string;
-  groupId?: string;
+  courseId?: string;
   status?: StudentListStatus;
   page?: number;
   limit?: number;
 }
 
-export interface AdminStudentsResponse {
-  data: AdminStudentListItem[];
+export interface ProfessorStudentsResponse {
+  data: ProfessorStudentListItem[];
   meta: { page: number; limit: number; total: number; totalPages: number };
 }
 
-export interface AdminStudentDetail {
+export interface ProfessorStudentDetail {
   student: {
     id: string;
     fullName: string;
     email: string;
     studentCode: string | null;
     createdAt: string;
-    group: { id: string; name: string } | null;
+    courseCount: number;
     eligibleCount: number;
     confirmedCount: number;
     completionPct: number;
   };
+  groups: Array<{ id: string; name: string; course: CourseRef; isLeader: boolean }>;
   assignments: Array<{
     id: string;
     title: string;
+    course: CourseRef;
+    submissionType: SubmissionType;
     dueDate: string;
     state: AssignmentState;
-    targetType: TargetType;
     status: StudentProgressStatus;
     confirmedAt: string | null;
     timeliness: Timeliness | null;

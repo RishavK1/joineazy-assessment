@@ -251,6 +251,42 @@
   animation: toast-in 180ms var(--ease-enter) both;
 }
 
+/* Subtle status-change feedback after an acknowledgement. */
+@keyframes status-pop {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.6;
+  }
+  60% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.status-pop {
+  animation: status-pop 320ms var(--ease-enter) both;
+}
+
+/* Course cards lift slightly on pointer devices; touch devices stay still. */
+.course-card {
+  transition:
+    border-color 140ms var(--ease-standard),
+    box-shadow 140ms var(--ease-standard),
+    transform 140ms var(--ease-standard);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .course-card:hover {
+    border-color: var(--color-border-strong);
+    box-shadow: var(--shadow-overlay);
+    transform: translateY(-1px);
+  }
+}
+
 /* The one authored moment: the confirmation stamp. */
 @keyframes stamp-in {
   from {
@@ -308,6 +344,7 @@
   .dialog-overlay[data-state='open'],
   .toast-item,
   .stamp-enter,
+  .status-pop,
   .dialog-content[data-state='open'] {
     animation: overlay-in 120ms linear both !important;
   }

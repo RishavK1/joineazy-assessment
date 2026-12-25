@@ -10,15 +10,15 @@ interface NavItem {
 }
 
 const studentNav: NavItem[] = [
-  { to: '/app', label: 'Overview', end: true },
-  { to: '/app/group', label: 'My group' },
+  { to: '/app', label: 'Courses', end: true },
+  { to: '/app/group', label: 'My groups' },
 ];
 
-const adminNav: NavItem[] = [
-  { to: '/admin', label: 'Overview', end: true },
-  { to: '/admin/assignments', label: 'Assignments' },
-  { to: '/admin/groups', label: 'Groups' },
-  { to: '/admin/students', label: 'Students' },
+const professorNav: NavItem[] = [
+  { to: '/professor', label: 'Overview', end: true },
+  { to: '/professor/assignments', label: 'Assignments' },
+  { to: '/professor/groups', label: 'Groups' },
+  { to: '/professor/students', label: 'Students' },
 ];
 
 function Wordmark() {
@@ -58,7 +58,7 @@ function MobileNavLink({ item }: { item: NavItem }) {
       className={({ isActive }) =>
         cn(
           'action-link flex h-11 min-w-0 flex-1 items-center justify-center whitespace-nowrap rounded-md px-1 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2',
-          item.to === '/admin/assignments' && 'flex-[1.4]',
+          item.to === '/professor/assignments' && 'flex-[1.4]',
           isActive ? 'bg-primary-tint text-primary' : 'text-muted hover:bg-inset hover:text-ink',
         )
       }
@@ -77,7 +77,7 @@ export function Masthead() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
   if (!user) return null;
-  const items = user.role === 'admin' ? adminNav : studentNav;
+  const items = user.role === 'professor' ? professorNav : studentNav;
 
   const handleSignOut = (): void => {
     signOut();

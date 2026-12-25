@@ -8,7 +8,7 @@ import { homeForRole, paths } from '../../routes/paths';
 function ForbiddenMessage() {
   const { user } = useAuth();
   useDocumentTitle('Not available for this account');
-  const isStudent = user?.role !== 'admin';
+  const isStudent = user?.role !== 'professor';
   return (
     <div className="w-full max-w-md">
       <h1 className="font-display text-3xl font-medium text-ink sm:text-4xl">
@@ -16,7 +16,7 @@ function ForbiddenMessage() {
       </h1>
       <p className="mt-3 text-muted">
         {isStudent
-          ? 'Your student account can open the overview, assignments and your group.'
+          ? 'Your student account can open your courses, assignments and groups.'
           : 'Your professor account can open the overview, assignments, groups and students.'}
       </p>
       <div className="mt-6">
@@ -24,7 +24,7 @@ function ForbiddenMessage() {
           to={user ? homeForRole(user.role) : paths.login}
           className={buttonClass('primary', 'lg')}
         >
-          {isStudent ? 'Go to your assignments' : 'Go to your overview'}
+          {isStudent ? 'Go to your courses' : 'Go to your overview'}
         </Link>
       </div>
     </div>

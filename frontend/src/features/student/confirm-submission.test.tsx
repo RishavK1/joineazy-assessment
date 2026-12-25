@@ -6,6 +6,10 @@ import { queryKeys } from '../../hooks/queries';
 import {
   api,
   errorResponse,
+  groupAcknowledgedDetail,
+  groupLeaderDetail,
+  groupMemberDetail,
+  groupUngroupedDetail,
   IDS,
   meHandler,
   overdueAssignmentDetail,
@@ -14,7 +18,7 @@ import {
 } from '../../test/fixtures';
 import { server } from '../../test/msw/server';
 import { renderApp } from '../../test/renderApp';
-import type { StudentAssignmentDetail } from '../../lib/types';
+import type { ConfirmSubmissionResponse, StudentAssignmentDetail } from '../../lib/types';
 
 function useDetail(detail: StudentAssignmentDetail) {
   let confirmCalls = 0;
@@ -30,26 +34,54 @@ function useDetail(detail: StudentAssignmentDetail) {
   };
 }
 
-async function openConfirmation(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(await screen.findByRole('button', { name: 'Yes, I have submitted' }));
+function submissionResponse(
+  assignmentId: string,
+  overrides: Partial<ConfirmSubmissionResponse['submission']> = {},
+): ConfirmSubmissionResponse {
+  return {
+    submission: {
+      assignmentId,
+      confirmedAt: '2026-12-21T09:15:00.000Z',
+      timeliness: 'on_time',
+      submissionType: 'individual',
+      groupId: null,
+      affectedStudentIds: [IDS.aarav],
+      ...overrides,
+    },
+  };
+}
+
+async function openConfirmation(
+  user: ReturnType<typeof userEvent.setup>,
+  name = 'Yes, I have submitted',
+) {
+  await user.click(await screen.findByRole('button', { name }));
   return screen.findByRole('dialog');
 }
 
-describe('Confirm submission', () => {
-  it('shows the assignment detail with the submission link and group roll first', async () => {
+describe('Individual assignment acknowledgement', () => {
+  it('shows the assignment detail with course context, link and confirm action', async () => {
     useDetail(pendingAssignmentDetail);
     renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
 
     expect(
       await screen.findByRole('heading', { level: 1, name: 'Query performance memo' }),
     ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'CS301' })).toHaveAttribute(
+      'href',
+      `/app/courses/${IDS.cs301}`,
+    );
+    expect(screen.getByRole('link', { name: 'Back to CS301' })).toHaveAttribute(
+      'href',
+      `/app/courses/${IDS.cs301}`,
+    );
+    expect(screen.getByText('Individual')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Submission link' })).toBeInTheDocument();
     const link = screen.getByRole('link', { name: /Open OneDrive folder/ });
     expect(link).toHaveAttribute('href', 'https://1drv.ms/f/s!demo-link');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(screen.getByRole('heading', { name: 'Your group: Atlas' })).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: /1 of 3 confirmed/ })).toBeInTheDocument();
-    expect(screen.getByText('Yes, I have submitted')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Yes, I have submitted' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /Your group/ })).not.toBeInTheDocument();
     expect(window.localStorage.getItem('jass.token')).toBe('token');
   });
 
@@ -98,16 +130,7 @@ describe('Confirm submission', () => {
         await new Promise<void>((resolve) => {
           release = resolve;
         });
-        return HttpResponse.json(
-          {
-            submission: {
-              assignmentId: IDS.assignmentDue,
-              confirmedAt: '2026-12-21T09:15:00.000Z',
-              timeliness: 'on_time',
-            },
-          },
-          { status: 201 },
-        );
+        return HttpResponse.json(submissionResponse(IDS.assignmentDue), { status: 201 });
       }),
     );
     const user = userEvent.setup();
@@ -135,53 +158,44 @@ describe('Confirm submission', () => {
     expect(screen.getByRole('img', { name: /^Submitted on / })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Yes, I have submitted' })).not.toBeInTheDocument();
     expect(screen.getByText(/You confirmed on/)).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: /2 of 3 confirmed/ })).toBeInTheDocument();
   });
 
-  it('refreshes group progress after a confirmation', async () => {
+  it('refreshes group and course caches after a confirmation', async () => {
     const detail = useDetail(pendingAssignmentDetail);
     server.use(
       http.post(api(`/assignments/${IDS.assignmentDue}/confirm`), () => {
         detail.countCall();
-        return HttpResponse.json(
-          {
-            submission: {
-              assignmentId: IDS.assignmentDue,
-              confirmedAt: '2026-12-21T09:15:00.000Z',
-              timeliness: 'on_time',
-            },
-          },
-          { status: 201 },
-        );
+        return HttpResponse.json(submissionResponse(IDS.assignmentDue), { status: 201 });
       }),
     );
     const user = userEvent.setup();
     const { queryClient } = renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
 
     await screen.findByRole('button', { name: 'Yes, I have submitted' });
-    queryClient.setQueryData(queryKeys.groupMe, null);
+    queryClient.setQueryData(queryKeys.courses, []);
+    queryClient.setQueryData(queryKeys.groupMe(IDS.cs302), []);
     const dialog = await openConfirmation(user);
     await user.click(within(dialog).getByRole('button', { name: 'Confirm submission' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await waitFor(() =>
-      expect(queryClient.getQueryState(queryKeys.groupMe)?.isInvalidated).toBe(true),
+      expect(queryClient.getQueryState(queryKeys.courses)?.isInvalidated).toBe(true),
+    );
+    await waitFor(() =>
+      expect(queryClient.getQueryState(queryKeys.groupMe(IDS.cs302))?.isInvalidated).toBe(true),
     );
   });
 
-  it('C4 records a late confirmation after the due date and shows the late stamp', async () => {
+  it('C4 records a late acknowledgement and shows the late stamp', async () => {
     const detail = useDetail(overdueAssignmentDetail);
     server.use(
       http.post(api(`/assignments/${IDS.assignmentOverdue}/confirm`), () => {
         detail.countCall();
         return HttpResponse.json(
-          {
-            submission: {
-              assignmentId: IDS.assignmentOverdue,
-              confirmedAt: '2026-12-21T09:30:00.000Z',
-              timeliness: 'late',
-            },
-          },
+          submissionResponse(IDS.assignmentOverdue, {
+            confirmedAt: '2026-12-21T09:30:00.000Z',
+            timeliness: 'late',
+          }),
           { status: 201 },
         );
       }),
@@ -191,11 +205,11 @@ describe('Confirm submission', () => {
 
     expect(
       await screen.findByText(
-        'The due date has passed. You can still confirm, and it will be recorded as late.',
+        'The due date has passed. You can still acknowledge, and it will be recorded as late.',
       ),
     ).toBeInTheDocument();
-    const dialog = await openConfirmation(user);
-    await user.click(within(dialog).getByRole('button', { name: 'Confirm submission' }));
+    const dialog = await openConfirmation(user, 'Acknowledge for the group');
+    await user.click(within(dialog).getByRole('button', { name: 'Acknowledge group' }));
 
     expect(await screen.findByRole('img', { name: /^Submitted late on / })).toBeInTheDocument();
     expect(screen.getByText('Late submission')).toBeInTheDocument();
@@ -217,10 +231,9 @@ describe('Confirm submission', () => {
       ),
     );
     const user = userEvent.setup();
-    const { queryClient } = renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
+    renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
 
     await screen.findByRole('button', { name: 'Yes, I have submitted' });
-    queryClient.setQueryData(queryKeys.groupMe, null);
     const dialog = await openConfirmation(user);
     await user.click(within(dialog).getByRole('button', { name: 'Confirm submission' }));
 
@@ -229,9 +242,6 @@ describe('Confirm submission', () => {
       'This assignment was already confirmed.',
     );
     await waitFor(() => expect(detailReads).toBeGreaterThanOrEqual(2));
-    await waitFor(() =>
-      expect(queryClient.getQueryState(queryKeys.groupMe)?.isInvalidated).toBe(true),
-    );
   });
 
   it('closes the dialog and refreshes when the assignment has disappeared', async () => {
@@ -252,10 +262,9 @@ describe('Confirm submission', () => {
       ),
     );
     const user = userEvent.setup();
-    const { queryClient } = renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
+    renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
 
     await screen.findByRole('button', { name: 'Yes, I have submitted' });
-    queryClient.setQueryData(queryKeys.groupMe, null);
     const dialog = await openConfirmation(user);
     await user.click(within(dialog).getByRole('button', { name: 'Confirm submission' }));
 
@@ -264,9 +273,6 @@ describe('Confirm submission', () => {
       'This assignment is no longer available.',
     );
     await waitFor(() => expect(detailReads).toBeGreaterThanOrEqual(2));
-    await waitFor(() =>
-      expect(queryClient.getQueryState(queryKeys.groupMe)?.isInvalidated).toBe(true),
-    );
   });
 
   it('U3 keeps the dialog open with an alert when the network is down, then retries', async () => {
@@ -278,13 +284,9 @@ describe('Confirm submission', () => {
         attempt += 1;
         if (attempt === 1) return HttpResponse.error();
         return HttpResponse.json(
-          {
-            submission: {
-              assignmentId: IDS.assignmentDue,
-              confirmedAt: '2026-12-21T09:45:00.000Z',
-              timeliness: 'on_time',
-            },
-          },
+          submissionResponse(IDS.assignmentDue, {
+            confirmedAt: '2026-12-21T09:45:00.000Z',
+          }),
           { status: 201 },
         );
       }),
@@ -307,30 +309,6 @@ describe('Confirm submission', () => {
     expect(await screen.findByRole('img', { name: /^Submitted on / })).toBeInTheDocument();
   });
 
-  it('surfaces the server lock message without closing the dialog', async () => {
-    const detail = useDetail(pendingAssignmentDetail);
-    server.use(
-      http.post(api(`/assignments/${IDS.assignmentDue}/confirm`), () => {
-        detail.countCall();
-        return errorResponse(
-          409,
-          'GROUP_REMOVED_FROM_TARGET',
-          'Your group is no longer assigned to this assignment.',
-        );
-      }),
-    );
-    const user = userEvent.setup();
-    renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
-
-    const dialog = await openConfirmation(user);
-    await user.click(within(dialog).getByRole('button', { name: 'Confirm submission' }));
-
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
-      'Your group is no longer assigned to this assignment.',
-    );
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-  });
-
   it('U4 shows the unavailable panel for an assignment the student cannot see', async () => {
     server.use(
       meHandler(studentUser),
@@ -344,9 +322,11 @@ describe('Confirm submission', () => {
       await screen.findByRole('heading', { name: "This assignment isn't available to you." }),
     ).toBeInTheDocument();
     expect(
-      screen.getByText('It may have been removed or assigned to other groups.'),
+      screen.getByText(
+        "It may have been removed, or it may belong to a course you aren't enrolled in.",
+      ),
     ).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Back to all assignments' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Back to your courses' })).toHaveAttribute(
       'href',
       '/app',
     );
@@ -390,27 +370,12 @@ describe('Confirm submission', () => {
     expect(screen.getByText('https://1drv.ms/f/s!demo-link')).toBeInTheDocument();
   });
 
-  it('shows a static stamp and no confirm zone for an assignment already submitted', async () => {
+  it('shows a static stamp and no confirm zone for work already submitted', async () => {
     const submitted: StudentAssignmentDetail = {
       ...pendingAssignmentDetail,
       myStatus: 'submitted',
       confirmedAt: '2026-12-20T12:00:00.000Z',
-      group: pendingAssignmentDetail.group
-        ? {
-            ...pendingAssignmentDetail.group,
-            confirmed: 2,
-            members: pendingAssignmentDetail.group.members.map((member) =>
-              member.isYou
-                ? {
-                    ...member,
-                    confirmed: true,
-                    confirmedAt: '2026-12-20T12:00:00.000Z',
-                    timeliness: 'on_time',
-                  }
-                : member,
-            ),
-          }
-        : null,
+      canAcknowledge: false,
     };
     useDetail(submitted);
     renderApp(`/app/assignments/${IDS.assignmentDue}`, { token: 'token' });
@@ -418,5 +383,192 @@ describe('Confirm submission', () => {
     const stamp = await screen.findByRole('img', { name: /^Submitted on / });
     expect(stamp.className).not.toContain('stamp-enter');
     expect(screen.queryByRole('button', { name: 'Yes, I have submitted' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Group assignment acknowledgement', () => {
+  it('lets the group leader acknowledge and reflects it for every group member', async () => {
+    let sent = false;
+    server.use(
+      meHandler(studentUser),
+      http.get(api(`/assignments/${IDS.assignmentGroup}`), () =>
+        HttpResponse.json({ assignment: groupLeaderDetail }),
+      ),
+      http.post(api(`/assignments/${IDS.assignmentGroup}/confirm`), () => {
+        sent = true;
+        return HttpResponse.json(
+          submissionResponse(IDS.assignmentGroup, {
+            submissionType: 'group',
+            groupId: IDS.atlasWeb,
+            affectedStudentIds: [IDS.aarav, IDS.bhavna],
+          }),
+          { status: 201 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderApp(`/app/assignments/${IDS.assignmentGroup}`, { token: 'token' });
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Group project proposal' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Your group: Atlas Web' })).toBeInTheDocument();
+    expect(screen.getByText(/Leader:/)).toHaveTextContent('Leader: Aarav Nair (you)');
+    expect(screen.getByRole('img', { name: /0 of 2 confirmed/ })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /As group leader, your acknowledgement confirms this submission for every member\./,
+      ),
+    ).toBeInTheDocument();
+
+    const dialog = await openConfirmation(user, 'Acknowledge for the group');
+    expect(
+      within(dialog).getByRole('heading', { name: 'Acknowledge for your group?' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Atlas Web/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Acknowledge group' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(sent).toBe(true);
+    expect(await screen.findByRole('status')).toHaveTextContent('Group submission acknowledged');
+    expect(await screen.findByRole('img', { name: /^Submitted on / })).toBeInTheDocument();
+    expect(screen.getByText(/Acknowledged for Atlas Web by/)).toBeInTheDocument();
+    expect(screen.getByText(/Acknowledged for the whole group by/)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /2 of 2 confirmed/ })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Acknowledge for the group' }),
+    ).not.toBeInTheDocument();
+
+    // Both members now read confirmed, including the non-leader.
+    const membersList = screen
+      .getByRole('heading', { name: 'Your group: Atlas Web' })
+      .closest('section')!
+      .querySelectorAll('li');
+    expect(membersList).toHaveLength(2);
+    for (const row of membersList) {
+      expect(within(row as HTMLElement).getByText('Confirmed')).toBeInTheDocument();
+    }
+  });
+
+  it('shows the group-level acknowledgement to a regular member without an action', async () => {
+    server.use(
+      meHandler(studentUser),
+      http.get(api(`/assignments/${IDS.assignmentGroup}`), () =>
+        HttpResponse.json({ assignment: groupMemberDetail }),
+      ),
+    );
+    renderApp(`/app/assignments/${IDS.assignmentGroup}`, { token: 'token' });
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'Group project proposal' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Only Bhavna Rao \(group leader\) can acknowledge this assignment for your group\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Only the group leader can acknowledge')).toBeInTheDocument();
+    expect(screen.getByText(/Bhavna Rao needs to acknowledge/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Acknowledge/i })).not.toBeInTheDocument();
+  });
+
+  it('shows an already recorded group acknowledgement for every member, including non-leaders', async () => {
+    const memberView: StudentAssignmentDetail = {
+      ...groupAcknowledgedDetail,
+      canAcknowledge: false,
+      acknowledgeBlockedReason: null,
+      group: {
+        ...groupAcknowledgedDetail.group!,
+        isLeader: false,
+        acknowledgedByName: 'Aarav Nair',
+        members: groupAcknowledgedDetail.group!.members.map((member) => ({
+          ...member,
+          isYou: member.id === IDS.bhavna,
+          isLeader: member.id === IDS.aarav,
+        })),
+      },
+    };
+    server.use(
+      meHandler(studentUser),
+      http.get(api(`/assignments/${IDS.assignmentGroup}`), () =>
+        HttpResponse.json({ assignment: memberView }),
+      ),
+    );
+    renderApp(`/app/assignments/${IDS.assignmentGroup}`, { token: 'token' });
+
+    expect(await screen.findByRole('img', { name: /^Submitted on / })).toBeInTheDocument();
+    expect(screen.getByText(/Acknowledged for Atlas Web by/)).toBeInTheDocument();
+    expect(screen.getByText(/Acknowledged for the whole group by/)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: /2 of 2 confirmed/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Acknowledge/i })).not.toBeInTheDocument();
+  });
+
+  it('prompts an ungrouped student to join a group for the course before acknowledging', async () => {
+    server.use(
+      meHandler(studentUser),
+      http.get(api(`/assignments/${IDS.assignmentGroup}`), () =>
+        HttpResponse.json({ assignment: groupUngroupedDetail }),
+      ),
+    );
+    renderApp(`/app/assignments/${IDS.assignmentGroup}`, { token: 'token' });
+
+    expect(await screen.findByText('Join a group for this course first')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Go to My groups' })).toHaveAttribute(
+      'href',
+      `/app/group?course=${IDS.cs302}`,
+    );
+    expect(screen.queryByRole('button', { name: /Acknowledge/i })).not.toBeInTheDocument();
+  });
+
+  it('closes the dialog with a group-specific toast when the group was already acknowledged', async () => {
+    server.use(
+      meHandler(studentUser),
+      http.get(api(`/assignments/${IDS.assignmentGroup}`), () =>
+        HttpResponse.json({ assignment: groupLeaderDetail }),
+      ),
+      http.post(api(`/assignments/${IDS.assignmentGroup}/confirm`), () =>
+        errorResponse(
+          409,
+          'ALREADY_CONFIRMED',
+          'This group submission has already been acknowledged.',
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderApp(`/app/assignments/${IDS.assignmentGroup}`, { token: 'token' });
+
+    const dialog = await openConfirmation(user, 'Acknowledge for the group');
+    await user.click(within(dialog).getByRole('button', { name: 'Acknowledge group' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'This group submission was already acknowledged.',
+    );
+  });
+
+  it('surfaces the leader-only server error and keeps the dialog open', async () => {
+    server.use(
+      meHandler(studentUser),
+      http.get(api(`/assignments/${IDS.assignmentGroup}`), () =>
+        HttpResponse.json({ assignment: groupLeaderDetail }),
+      ),
+      http.post(api(`/assignments/${IDS.assignmentGroup}/confirm`), () =>
+        errorResponse(
+          403,
+          'LEADER_ONLY',
+          'Only the group leader can acknowledge this group assignment.',
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderApp(`/app/assignments/${IDS.assignmentGroup}`, { token: 'token' });
+
+    const dialog = await openConfirmation(user, 'Acknowledge for the group');
+    await user.click(within(dialog).getByRole('button', { name: 'Acknowledge group' }));
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'Only the group leader can acknowledge this group assignment.',
+    );
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });

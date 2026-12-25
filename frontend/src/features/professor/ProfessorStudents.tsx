@@ -10,10 +10,10 @@ import { PageHeader } from '../../components/ui/PageHeader';
 import { Pagination } from '../../components/ui/Pagination';
 import { ProgressBar } from '../../components/ui/ProgressBar';
 import { SkeletonTable } from '../../components/ui/Skeleton';
-import { useAdminGroups, useAdminStudents } from '../../hooks/queries';
+import { useProfessorCourses, useProfessorStudents } from '../../hooks/queries';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { cn } from '../../lib/cn';
-import type { AdminStudentListItem, StudentListStatus } from '../../lib/types';
+import type { ProfessorStudentListItem, StudentListStatus } from '../../lib/types';
 import { pluralize } from '../../lib/format';
 import { paths } from '../../routes/paths';
 
@@ -25,9 +25,8 @@ function parseStatus(value: string | null): StudentListStatus | '' {
   return value && (STATUSES as string[]).includes(value) ? (value as StudentListStatus) : '';
 }
 
-function parseGroupId(value: string | null): string {
+function parseCourseId(value: string | null): string {
   if (!value) return '';
-  if (value === 'none') return 'none';
   return UUID_PATTERN.test(value) ? value : '';
 }
 
@@ -36,12 +35,12 @@ function parsePage(value: string | null): number {
   return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1;
 }
 
-function StudentRecord({ student }: { student: AdminStudentListItem }) {
+function StudentRecord({ student }: { student: ProfessorStudentListItem }) {
   return (
-    <li className="register-row grid grid-cols-1 gap-3 p-4 lg:grid-cols-[minmax(0,1.5fr)_8rem_8rem_minmax(0,14rem)_10rem] lg:items-center lg:gap-4 lg:px-6">
+    <li className="register-row grid grid-cols-1 gap-3 p-4 lg:grid-cols-[minmax(0,1.5fr)_8rem_7rem_minmax(0,14rem)_10rem] lg:items-center lg:gap-4 lg:px-6">
       <div className="min-w-0">
         <Link
-          to={paths.adminStudent(student.id)}
+          to={paths.professorStudent(student.id)}
           className="action-link break-words rounded-sm text-base font-medium text-ink transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
         >
           {student.fullName}
@@ -55,8 +54,8 @@ function StudentRecord({ student }: { student: AdminStudentListItem }) {
         </span>
       </div>
       <div className="flex items-baseline justify-between gap-4 lg:block">
-        <span className="text-sm text-muted lg:sr-only">Group</span>
-        <span className="break-words text-sm text-ink">{student.groupName ?? 'No group'}</span>
+        <span className="text-sm text-muted lg:sr-only">Courses</span>
+        <span className="text-sm text-ink tabular">{pluralize(student.courseCount, 'course')}</span>
       </div>
       <div className="flex flex-col gap-2">
         <span className="text-sm text-muted lg:sr-only">Progress</span>
@@ -66,7 +65,7 @@ function StudentRecord({ student }: { student: AdminStudentListItem }) {
           <>
             <ProgressBar
               value={student.completionPct}
-              label={`${student.confirmedCount} of ${student.eligibleCount} confirmed`}
+              label={`${student.confirmedCount} of ${student.eligibleCount} acknowledged`}
             />
             <p className="flex flex-wrap items-center gap-x-3 text-sm text-muted tabular">
               <span>
@@ -85,7 +84,7 @@ function StudentRecord({ student }: { student: AdminStudentListItem }) {
   );
 }
 
-export function AdminStudents() {
+export function ProfessorStudents() {
   useDocumentTitle('Students');
   const [searchParams, setSearchParams] = useSearchParams();
   // react-router snapshots searchParams inside setSearchParams, so a delayed
@@ -95,7 +94,7 @@ export function AdminStudents() {
     searchParamsRef.current = searchParams;
   }, [searchParams]);
   const q = (searchParams.get('q') ?? '').trim();
-  const groupId = parseGroupId(searchParams.get('groupId'));
+  const courseId = parseCourseId(searchParams.get('courseId'));
   const status = parseStatus(searchParams.get('status'));
   const page = parsePage(searchParams.get('page'));
 
@@ -104,17 +103,17 @@ export function AdminStudents() {
     setSearchText(q);
   }, [q]);
 
-  const groupsQuery = useAdminGroups();
-  const query = useAdminStudents({
+  const coursesQuery = useProfessorCourses();
+  const query = useProfessorStudents({
     search: q || undefined,
-    groupId: groupId || undefined,
+    courseId: courseId || undefined,
     status: status || undefined,
     page,
     limit: PAGE_SIZE,
   });
 
   const updateParams = (
-    next: { q?: string; groupId?: string; status?: string; page?: number },
+    next: { q?: string; courseId?: string; status?: string; page?: number },
     replace: boolean,
   ): void => {
     const params = new URLSearchParams(searchParamsRef.current);
@@ -124,7 +123,7 @@ export function AdminStudents() {
       else params.set(key, value);
     };
     write('q', next.q);
-    write('groupId', next.groupId);
+    write('courseId', next.courseId);
     write('status', next.status);
     if (next.page !== undefined) write('page', next.page <= 1 ? '' : String(next.page));
     setSearchParams(params, { replace });
@@ -140,17 +139,20 @@ export function AdminStudents() {
     return () => clearTimeout(timer);
   }, [searchText, q]);
 
-  const hasFilters = q !== '' || groupId !== '' || status !== '';
+  const hasFilters = q !== '' || courseId !== '' || status !== '';
   const clearFilters = (): void => {
     setSearchText('');
     setSearchParams(new URLSearchParams(), { replace: true });
   };
 
-  const groups = groupsQuery.data ?? [];
+  const courses = coursesQuery.data ?? [];
 
   return (
     <div className="flex flex-col gap-6">
-      <PageHeader title="Students" subtitle="Submission confirmations for every student." />
+      <PageHeader
+        title="Students"
+        subtitle="Acknowledgement progress for students enrolled in the courses you teach."
+      />
 
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end">
         <div className="w-full lg:max-w-sm">
@@ -189,17 +191,16 @@ export function AdminStudents() {
 
         <div className="grid w-full grid-cols-1 gap-4 sm:grid-cols-2 lg:w-auto lg:grid-cols-2">
           <Select
-            id="students-group"
-            label="Group"
-            value={groupId}
-            containerClassName="sm:w-52"
-            onChange={(event) => updateParams({ groupId: event.target.value, page: 1 }, true)}
+            id="students-course"
+            label="Course"
+            value={courseId}
+            containerClassName="sm:w-60"
+            onChange={(event) => updateParams({ courseId: event.target.value, page: 1 }, true)}
           >
-            <option value="">All groups</option>
-            <option value="none">No group</option>
-            {groups.map((group) => (
-              <option key={group.id} value={group.id}>
-                {group.name}
+            <option value="">All courses</option>
+            {courses.map((course) => (
+              <option key={course.id} value={course.id}>
+                {course.code} · {course.title}
               </option>
             ))}
           </Select>
@@ -245,12 +246,14 @@ export function AdminStudents() {
       ) : query.data.data.length === 0 ? (
         <section className="rounded-lg border border-border bg-surface p-6 sm:p-8">
           <h2 className="font-display text-2xl font-medium text-ink">
-            {hasFilters ? 'No students match these filters.' : 'No students have registered yet.'}
+            {hasFilters
+              ? 'No students match these filters.'
+              : 'No students are enrolled in your courses yet.'}
           </h2>
           <p className="mt-2 max-w-prose text-muted">
             {hasFilters
               ? 'Try a different search or filter, or clear them to see every student.'
-              : 'Students appear here as soon as they create an account.'}
+              : 'Students appear here once they are enrolled in a course you teach.'}
           </p>
           {hasFilters ? (
             <div className="mt-4">
@@ -265,11 +268,11 @@ export function AdminStudents() {
           <div className="record-list">
             <div
               aria-hidden="true"
-              className="register-heading hidden grid-cols-[minmax(0,1.5fr)_8rem_8rem_minmax(0,14rem)_10rem] gap-4 px-6 py-3 lg:grid"
+              className="register-heading hidden grid-cols-[minmax(0,1.5fr)_8rem_7rem_minmax(0,14rem)_10rem] gap-4 px-6 py-3 lg:grid"
             >
               <span>Student</span>
               <span>Student ID</span>
-              <span>Group</span>
+              <span>Courses</span>
               <span>Completion</span>
               <span>Status</span>
             </div>

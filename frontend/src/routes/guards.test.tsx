@@ -1,10 +1,10 @@
 import { screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { api, errorResponse, meHandler, studentUser } from '../test/fixtures';
+import { api, errorResponse, meHandler, studentCourses, studentUser } from '../test/fixtures';
 import { server } from '../test/msw/server';
 import { renderApp } from '../test/renderApp';
-import { safeNext } from './paths';
+import { nextForRole, safeNext } from './paths';
 import userEvent from '@testing-library/user-event';
 
 describe('Route guards', () => {
@@ -20,7 +20,8 @@ describe('Route guards', () => {
     expect(localStorage.getItem('jass.token')).toBe('saved-token');
     server.use(
       meHandler(studentUser),
-      http.get(api('/groups/me'), () => HttpResponse.json({ group: null })),
+      http.get(api('/courses'), () => HttpResponse.json({ courses: studentCourses })),
+      http.get(api('/groups/me'), () => HttpResponse.json({ groups: [] })),
     );
     await user.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('button', { name: 'Create group' })).toBeEnabled();
@@ -31,9 +32,9 @@ describe('Route guards', () => {
     expect(router.state.location.pathname).toBe('/login');
     expect(new URLSearchParams(router.state.location.search).get('next')).toBe('/app/group');
   });
-  it('shows permission denial when a student opens an admin route', async () => {
+  it('shows permission denial when a student opens a professor route', async () => {
     server.use(meHandler(studentUser));
-    renderApp('/admin', { token: 'token' });
+    renderApp('/professor', { token: 'token' });
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent(
       'This area is for professor accounts.',
     );
@@ -41,10 +42,10 @@ describe('Route guards', () => {
   it('U2 clears an expired session during a data request', async () => {
     server.use(
       meHandler(studentUser),
+      http.get(api('/courses'), () => errorResponse(401, 'UNAUTHORIZED', 'Sign in to continue.')),
       http.get(api('/assignments'), () =>
         errorResponse(401, 'UNAUTHORIZED', 'Sign in to continue.'),
       ),
-      http.get(api('/groups/me'), () => HttpResponse.json({ group: null })),
     );
     const { router } = renderApp('/app', { token: 'expired-token' });
     expect(await screen.findByText('Your session expired. Sign in again.')).toBeVisible();
@@ -80,4 +81,13 @@ describe('Route guards', () => {
       expect(safeNext(path)).toBeNull();
     },
   );
+  it('keeps a return path only for the role that can open it', () => {
+    expect(nextForRole('student', '/app/group')).toBe('/app/group');
+    expect(nextForRole('professor', '/professor/students?q=rao')).toBe('/professor/students?q=rao');
+    expect(nextForRole('student', '/professor/assignments')).toBeNull();
+    expect(nextForRole('student', '/professor')).toBeNull();
+    expect(nextForRole('professor', '/app/group')).toBeNull();
+    expect(nextForRole('professor', '/app')).toBeNull();
+    expect(nextForRole('student', '/login')).toBeNull();
+  });
 });

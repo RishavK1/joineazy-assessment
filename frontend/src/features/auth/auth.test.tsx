@@ -3,36 +3,36 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { TOKEN_STORAGE_KEY } from '../../lib/api';
-import { adminUser, api, errorResponse, meHandler, studentUser } from '../../test/fixtures';
+import {
+  api,
+  errorResponse,
+  meHandler,
+  professorOverview,
+  professorUser,
+  studentCourses,
+  studentUser,
+} from '../../test/fixtures';
 import { server } from '../../test/msw/server';
 import { renderApp } from '../../test/renderApp';
 
 function studentHomeHandlers() {
   server.use(
     meHandler(studentUser),
+    http.get(api('/courses'), () => HttpResponse.json({ courses: studentCourses })),
     http.get(api('/assignments'), () =>
       HttpResponse.json({
         assignments: [],
-        hiddenCount: 0,
         summary: { total: 0, submitted: 0, submittedLate: 0, pending: 0, overdue: 0 },
       }),
     ),
-    http.get(api('/groups/me'), () => HttpResponse.json({ group: null })),
   );
 }
 
-function adminHomeHandlers() {
+function professorHomeHandlers() {
   server.use(
-    meHandler(adminUser),
-    http.get(api('/admin/overview'), () =>
-      HttpResponse.json({
-        counts: { students: 0, groups: 0, assignments: 0, activeAssignments: 0 },
-        completion: { confirmed: 0, expected: 0, pct: 0 },
-        dueSoon: [],
-        attentionGroups: [],
-        recentConfirmations: [],
-      }),
-    ),
+    meHandler(professorUser),
+    http.get(api('/professor/overview'), () => HttpResponse.json(professorOverview)),
+    http.get(api('/courses'), () => HttpResponse.json({ courses: [] })),
     http.get(api('/assignments'), () => HttpResponse.json({ assignments: [] })),
   );
 }
@@ -134,15 +134,15 @@ describe('Sign in', () => {
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/app'));
     expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBe('student-token');
-    expect(await screen.findByRole('heading', { name: 'Your assignments' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Your courses' })).toBeInTheDocument();
   });
 
-  it('sends a professor to the admin overview', async () => {
+  it('sends a professor to the professor overview', async () => {
     const user = userEvent.setup();
-    adminHomeHandlers();
+    professorHomeHandlers();
     server.use(
       http.post(api('/auth/login'), () =>
-        HttpResponse.json({ token: 'admin-token', user: adminUser }),
+        HttpResponse.json({ token: 'professor-token', user: professorUser }),
       ),
     );
     const { router } = renderApp('/login');
@@ -151,7 +151,8 @@ describe('Sign in', () => {
     await user.type(screen.getByLabelText('Password'), 'secret-password');
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-    await waitFor(() => expect(router.state.location.pathname).toBe('/admin'));
+    await waitFor(() => expect(router.state.location.pathname).toBe('/professor'));
+    expect(await screen.findByRole('heading', { name: 'Overview' })).toBeInTheDocument();
   });
 
   it('A10 honours a relative next path but ignores an absolute redirect', async () => {
@@ -161,7 +162,8 @@ describe('Sign in', () => {
       http.post(api('/auth/login'), () =>
         HttpResponse.json({ token: 'student-token', user: studentUser }),
       ),
-      http.get(api('/groups/me'), () => HttpResponse.json({ group: null })),
+      http.get(api('/courses'), () => HttpResponse.json({ courses: studentCourses })),
+      http.get(api('/groups/me'), () => HttpResponse.json({ groups: [] })),
     );
     const first = renderApp('/login?next=%2Fapp%2Fgroup');
     await user.type(await screen.findByLabelText('Email'), 'aarav.nair@college.test');
@@ -193,6 +195,36 @@ describe('Sign in', () => {
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
     await waitFor(() => expect(router.state.location.pathname).toBe('/app'));
+  });
+
+  it('A10 falls back to the role home when next belongs to another role', async () => {
+    const user = userEvent.setup();
+    studentHomeHandlers();
+    server.use(
+      http.post(api('/auth/login'), () =>
+        HttpResponse.json({ token: 'student-token', user: studentUser }),
+      ),
+    );
+    const studentLogin = renderApp('/login?next=%2Fprofessor');
+    await user.type(await screen.findByLabelText('Email'), 'aarav.nair@college.test');
+    await user.type(screen.getByLabelText('Password'), 'secret-password');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(studentLogin.router.state.location.pathname).toBe('/app'));
+    studentLogin.unmount();
+    window.localStorage.clear();
+
+    professorHomeHandlers();
+    server.use(
+      http.post(api('/auth/login'), () =>
+        HttpResponse.json({ token: 'professor-token', user: professorUser }),
+      ),
+    );
+    const professorLogin = renderApp('/login?next=%2Fapp%2Fgroup');
+    await user.type(await screen.findByLabelText('Email'), 'professor@college.test');
+    await user.type(screen.getByLabelText('Password'), 'secret-password');
+    await user.click(screen.getByRole('button', { name: 'Sign in' }));
+    await waitFor(() => expect(professorLogin.router.state.location.pathname).toBe('/professor'));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
   });
 
   it('redirects an already signed-in visitor away from the sign-in page', async () => {

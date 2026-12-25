@@ -3,16 +3,17 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { StatusBadge } from '../../components/ui/Badge';
 import { Button, buttonClass } from '../../components/ui/Button';
 import { ErrorState } from '../../components/ui/ErrorState';
-import { inputClass } from '../../components/ui/Field';
+import { inputClass, Select } from '../../components/ui/Field';
 import { IconButton } from '../../components/ui/IconButton';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { ProgressBar } from '../../components/ui/ProgressBar';
 import { SkeletonRows } from '../../components/ui/Skeleton';
-import { useAdminAssignments } from '../../hooks/queries';
+import { SubmissionTypeBadge } from '../../components/ui/SubmissionTypeBadge';
+import { useProfessorAssignments, useProfessorCourses } from '../../hooks/queries';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { cn } from '../../lib/cn';
 import { formatDateTime, formatDueState } from '../../lib/format';
-import type { AdminAssignmentListItem } from '../../lib/types';
+import type { ProfessorAssignmentListItem } from '../../lib/types';
 import { paths } from '../../routes/paths';
 
 type StateFilter = 'all' | 'active' | 'closed';
@@ -23,26 +24,30 @@ function parseState(value: string | null): StateFilter {
   return value === 'active' || value === 'closed' ? value : 'all';
 }
 
-function targetSummary(assignment: AdminAssignmentListItem): string {
-  if (assignment.targetType === 'all') return 'All students';
-  if (assignment.targetGroupNames.length === 0) return 'No groups assigned';
-  const names = assignment.targetGroupNames.join(', ');
-  return `${assignment.targetGroupCount} ${assignment.targetGroupCount === 1 ? 'group' : 'groups'}: ${names}`;
-}
-
-function AssignmentRecord({ assignment }: { assignment: AdminAssignmentListItem }) {
+function AssignmentRecord({
+  assignment,
+  courseLabel,
+}: {
+  assignment: ProfessorAssignmentListItem;
+  courseLabel: string;
+}) {
   const dueState = formatDueState(assignment.dueDate);
   return (
-    <li className="register-row grid grid-cols-1 gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_12rem_12rem_6rem_8rem] lg:items-center lg:gap-4 lg:px-6">
+    <li className="register-row grid grid-cols-1 gap-3 p-4 lg:grid-cols-[minmax(0,1fr)_9rem_12rem_12rem_6rem_7rem] lg:items-center lg:gap-4 lg:px-6">
       <div className="min-w-0">
         <Link
-          to={paths.adminAssignment(assignment.id)}
+          to={paths.professorAssignment(assignment.id)}
           title={assignment.title}
           className="action-link block break-words rounded-sm text-base font-medium text-ink transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
         >
           {assignment.title}
         </Link>
-        <p className="mt-1 break-words text-sm text-muted">{targetSummary(assignment)}</p>
+        <p className="mt-1 break-words text-sm text-muted">{courseLabel}</p>
+      </div>
+
+      <div className="flex items-center justify-between gap-3 lg:justify-start">
+        <span className="text-sm text-muted lg:sr-only">Type</span>
+        <SubmissionTypeBadge type={assignment.submissionType} />
       </div>
 
       <div className="flex items-baseline justify-between gap-4 lg:block">
@@ -56,12 +61,12 @@ function AssignmentRecord({ assignment }: { assignment: AdminAssignmentListItem 
       <div className="flex flex-col gap-2">
         <span className="text-sm text-muted lg:sr-only">Completion</span>
         {assignment.eligibleCount === 0 ? (
-          <p className="text-sm text-muted md:text-left">No eligible students</p>
+          <p className="text-sm text-muted md:text-left">No eligible students yet</p>
         ) : (
           <>
             <ProgressBar
               value={assignment.completionPct}
-              label={`${assignment.confirmedCount} of ${assignment.eligibleCount} confirmed`}
+              label={`${assignment.confirmedCount} of ${assignment.eligibleCount} acknowledged`}
             />
             <p className="flex items-center justify-between gap-3 text-sm text-muted tabular">
               <span>
@@ -80,14 +85,14 @@ function AssignmentRecord({ assignment }: { assignment: AdminAssignmentListItem 
 
       <div className="flex items-center justify-end gap-2">
         <Link
-          to={paths.adminAssignment(assignment.id)}
+          to={paths.professorAssignment(assignment.id)}
           aria-label={`View ${assignment.title}`}
           className={buttonClass('ghost', 'sm', 'px-3')}
         >
           View
         </Link>
         <Link
-          to={paths.adminAssignmentEdit(assignment.id)}
+          to={paths.professorAssignmentEdit(assignment.id)}
           aria-label={`Edit ${assignment.title}`}
           className={buttonClass('ghost', 'sm', 'px-3')}
         >
@@ -98,18 +103,24 @@ function AssignmentRecord({ assignment }: { assignment: AdminAssignmentListItem 
   );
 }
 
-export function AdminAssignments() {
+export function ProfessorAssignments() {
   useDocumentTitle('Assignments');
   const [searchParams, setSearchParams] = useSearchParams();
   const q = searchParams.get('q') ?? '';
+  const courseFilter = searchParams.get('courseId') ?? '';
   const stateFilter = parseState(searchParams.get('state'));
-  const query = useAdminAssignments();
+  const query = useProfessorAssignments();
+  const coursesQuery = useProfessorCourses();
 
-  const updateParams = (next: { q?: string; state?: StateFilter }): void => {
+  const updateParams = (next: { q?: string; courseId?: string; state?: StateFilter }): void => {
     const params = new URLSearchParams(searchParams);
     if (next.q !== undefined) {
       if (next.q.trim() === '') params.delete('q');
       else params.set('q', next.q);
+    }
+    if (next.courseId !== undefined) {
+      if (next.courseId === '') params.delete('courseId');
+      else params.set('courseId', next.courseId);
     }
     if (next.state !== undefined) {
       if (next.state === 'all') params.delete('state');
@@ -141,22 +152,34 @@ export function AdminAssignments() {
   }
 
   const all = query.data;
+  const courses = coursesQuery.data ?? [];
   const needle = q.trim().toLowerCase();
   const visible = all.filter((assignment) => {
+    if (courseFilter && assignment.course.id !== courseFilter) return false;
     if (stateFilter !== 'all' && assignment.state !== stateFilter) return false;
-    if (needle && !assignment.title.toLowerCase().includes(needle)) return false;
+    if (
+      needle &&
+      !assignment.title.toLowerCase().includes(needle) &&
+      !assignment.course.code.toLowerCase().includes(needle)
+    ) {
+      return false;
+    }
     return true;
   });
 
   const clearFilters = (): void => setSearchParams(new URLSearchParams(), { replace: true });
+  const hasFilters = q.trim() !== '' || courseFilter !== '' || stateFilter !== 'all';
+  const courseLabel = (assignment: ProfessorAssignmentListItem): string =>
+    `${assignment.course.code} · ${assignment.course.title}`;
 
   return (
     <div className="flex flex-col gap-6">
       <PageHeader
         title="Assignments"
+        subtitle="Create assignments per course and track every acknowledgement."
         actions={
           all.length > 0 ? (
-            <Link to={paths.adminAssignmentNew} className={buttonClass('primary', 'md')}>
+            <Link to={paths.professorAssignmentNew} className={buttonClass('primary', 'md')}>
               New assignment
             </Link>
           ) : undefined
@@ -167,49 +190,66 @@ export function AdminAssignments() {
         <section className="rounded-lg border border-border bg-surface p-6 sm:p-8">
           <h2 className="font-display text-2xl font-medium text-ink">No assignments yet.</h2>
           <p className="mt-2 max-w-prose text-muted">
-            Post the first one so students have something to confirm.
+            Post the first one so students have something to acknowledge.
           </p>
           <div className="mt-6">
-            <Link to={paths.adminAssignmentNew} className={buttonClass('primary', 'md')}>
+            <Link to={paths.professorAssignmentNew} className={buttonClass('primary', 'md')}>
               New assignment
             </Link>
           </div>
         </section>
       ) : (
         <>
-          <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-            <div className="w-full md:max-w-sm">
-              <label
-                htmlFor="assignment-search"
-                className="mb-2 block text-sm font-medium text-ink"
-              >
-                Search by title
-              </label>
-              <div className="relative">
-                <Search
-                  aria-hidden="true"
-                  strokeWidth={1.5}
-                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
-                />
-                <input
-                  id="assignment-search"
-                  type="search"
-                  value={q}
-                  maxLength={100}
-                  placeholder="Search assignments"
-                  onChange={(event) => updateParams({ q: event.target.value })}
-                  className={cn(inputClass, 'pl-10 pr-10')}
-                />
-                {q ? (
-                  <IconButton
-                    label="Clear search"
-                    className="absolute right-1 top-1/2 -translate-y-1/2"
-                    onClick={() => updateParams({ q: '' })}
-                  >
-                    <X aria-hidden="true" strokeWidth={1.5} className="h-4 w-4" />
-                  </IconButton>
-                ) : null}
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+            <div className="flex w-full flex-col gap-4 sm:flex-row sm:items-end">
+              <div className="w-full sm:max-w-sm">
+                <label
+                  htmlFor="assignment-search"
+                  className="mb-2 block text-sm font-medium text-ink"
+                >
+                  Search assignments
+                </label>
+                <div className="relative">
+                  <Search
+                    aria-hidden="true"
+                    strokeWidth={1.5}
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                  />
+                  <input
+                    id="assignment-search"
+                    type="search"
+                    value={q}
+                    maxLength={100}
+                    placeholder="Title or course code"
+                    onChange={(event) => updateParams({ q: event.target.value })}
+                    className={cn(inputClass, 'pl-10 pr-10')}
+                  />
+                  {q ? (
+                    <IconButton
+                      label="Clear search"
+                      className="absolute right-1 top-1/2 -translate-y-1/2"
+                      onClick={() => updateParams({ q: '' })}
+                    >
+                      <X aria-hidden="true" strokeWidth={1.5} className="h-4 w-4" />
+                    </IconButton>
+                  ) : null}
+                </div>
               </div>
+
+              <Select
+                id="assignments-course"
+                label="Course"
+                value={courseFilter}
+                containerClassName="w-full sm:w-56"
+                onChange={(event) => updateParams({ courseId: event.target.value })}
+              >
+                <option value="">All courses</option>
+                {courses.map((course) => (
+                  <option key={course.id} value={course.id}>
+                    {course.code} · {course.title}
+                  </option>
+                ))}
+              </Select>
             </div>
 
             <nav aria-label="Filter assignments by state">
@@ -230,8 +270,7 @@ export function AdminAssignments() {
                             : 'border-transparent text-muted hover:text-ink',
                         )}
                       >
-                        {STATE_LABEL[value]}
-                        <span className="text-muted tabular">{count}</span>
+                        {STATE_LABEL[value]} <span className="text-muted tabular">{count}</span>
                       </button>
                     </li>
                   );
@@ -246,21 +285,25 @@ export function AdminAssignments() {
                 No assignments match these filters.
               </h2>
               <p className="mt-2 max-w-prose text-muted">
-                Try a different title or state, or clear the filters to see every assignment.
+                Try a different title, course or state, or clear the filters to see every
+                assignment.
               </p>
-              <div className="mt-4">
-                <Button variant="secondary" onClick={clearFilters}>
-                  Clear filters
-                </Button>
-              </div>
+              {hasFilters ? (
+                <div className="mt-4">
+                  <Button variant="secondary" onClick={clearFilters}>
+                    Clear filters
+                  </Button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="record-list">
               <div
                 aria-hidden="true"
-                className="register-heading hidden grid-cols-[minmax(0,1fr)_12rem_12rem_6rem_8rem] gap-4 px-6 py-3 lg:grid"
+                className="register-heading hidden grid-cols-[minmax(0,1fr)_9rem_12rem_12rem_6rem_7rem] gap-4 px-6 py-3 lg:grid"
               >
                 <span>Assignment</span>
+                <span>Type</span>
                 <span>Due date</span>
                 <span>Completion</span>
                 <span>State</span>
@@ -268,7 +311,11 @@ export function AdminAssignments() {
               </div>
               <ul className="divide-y divide-border">
                 {visible.map((assignment) => (
-                  <AssignmentRecord key={assignment.id} assignment={assignment} />
+                  <AssignmentRecord
+                    key={assignment.id}
+                    assignment={assignment}
+                    courseLabel={courseLabel(assignment)}
+                  />
                 ))}
               </ul>
             </div>

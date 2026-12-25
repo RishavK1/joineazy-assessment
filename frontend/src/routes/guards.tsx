@@ -3,7 +3,7 @@ import { Spinner } from '../components/ui/Spinner';
 import { useAuth } from '../context/AuthContext';
 import type { Role } from '../lib/types';
 import { ForbiddenPage } from '../features/errors/ForbiddenPage';
-import { homeForRole, paths, safeNext } from './paths';
+import { homeForRole, nextForRole, paths } from './paths';
 import { Button } from '../components/ui/Button';
 
 function SessionFailure() {
@@ -49,14 +49,14 @@ export function RequireAuth() {
 }
 
 /**
- * Role gate. A student visiting an admin route sees the forbidden page. An
- * admin visiting a student route (for example `/app`) is sent to their own home.
+ * Role gate. A student visiting a professor route sees the forbidden page. A
+ * professor visiting a student route (for example `/app`) is sent to their own home.
  */
 export function RequireRole({ role }: { role: Role }) {
   const { user } = useAuth();
   if (!user) return null;
   if (user.role === role) return <Outlet />;
-  if (role === 'student') return <Navigate to={paths.admin} replace />;
+  if (role === 'student') return <Navigate to={paths.professor} replace />;
   return <ForbiddenPage />;
 }
 
@@ -67,7 +67,12 @@ export function GuestOnly() {
   if (status === 'loading') return <SessionLoading />;
   if (status === 'error') return <SessionFailure />;
   if (status === 'authenticated' && user) {
-    return <Navigate to={safeNext(searchParams.get('next')) ?? homeForRole(user.role)} replace />;
+    return (
+      <Navigate
+        to={nextForRole(user.role, searchParams.get('next')) ?? homeForRole(user.role)}
+        replace
+      />
+    );
   }
   return <Outlet />;
 }

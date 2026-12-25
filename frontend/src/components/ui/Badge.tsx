@@ -54,11 +54,13 @@ export interface StatusBadgeProps {
   kind: StatusKind;
   /** Overrides the default label while keeping the icon and tone. */
   label?: string;
+  /** Plays a short pop when a status changes after an acknowledgement. */
+  animate?: boolean;
   className?: string;
 }
 
 /** A status always pairs an icon with text so colour is never the only signal. */
-export function StatusBadge({ kind, label, className }: StatusBadgeProps) {
+export function StatusBadge({ kind, label, animate = false, className }: StatusBadgeProps) {
   const definition = definitions[kind];
   const Icon = definition.icon;
   return (
@@ -66,6 +68,7 @@ export function StatusBadge({ kind, label, className }: StatusBadgeProps) {
       className={cn(
         'inline-flex items-center gap-2 whitespace-nowrap rounded-full border px-2 py-1 text-xs font-medium leading-none',
         tones[definition.tone],
+        animate && 'status-pop',
         className,
       )}
     >

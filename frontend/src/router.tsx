@@ -1,19 +1,21 @@
 import type { RouteObject } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
-import { AdminAssignmentDetail } from './features/admin/AdminAssignmentDetail';
-import { AdminAssignments } from './features/admin/AdminAssignments';
-import { AdminGroups } from './features/admin/AdminGroups';
-import { AdminOverview } from './features/admin/AdminOverview';
-import { AdminStudentDetail } from './features/admin/AdminStudentDetail';
-import { AdminStudents } from './features/admin/AdminStudents';
-import { AssignmentFormPage } from './features/admin/AssignmentFormPage';
 import { LoginPage } from './features/auth/LoginPage';
 import { RegisterPage } from './features/auth/RegisterPage';
 import { ForbiddenRoute } from './features/errors/ForbiddenPage';
 import { NotFoundPage } from './features/errors/NotFoundPage';
 import { RouteErrorPage } from './features/errors/RouteErrorPage';
 import { LandingPage } from './features/landing/LandingPage';
+import { AssignmentFormPage } from './features/professor/AssignmentFormPage';
+import { ProfessorAssignmentDetail } from './features/professor/ProfessorAssignmentDetail';
+import { ProfessorAssignments } from './features/professor/ProfessorAssignments';
+import { ProfessorCoursePage } from './features/professor/ProfessorCoursePage';
+import { ProfessorGroups } from './features/professor/ProfessorGroups';
+import { ProfessorOverview } from './features/professor/ProfessorOverview';
+import { ProfessorStudentDetail } from './features/professor/ProfessorStudentDetail';
+import { ProfessorStudents } from './features/professor/ProfessorStudents';
 import { StudentAssignmentDetail } from './features/student/StudentAssignmentDetail';
+import { StudentCoursePage } from './features/student/StudentCoursePage';
 import { StudentGroup } from './features/student/StudentGroup';
 import { StudentHome } from './features/student/StudentHome';
 import { GuestOnly, RequireAuth, RequireRole } from './routes/guards';
@@ -46,22 +48,24 @@ export const routes: RouteObject[] = [
                 element: <RequireRole role="student" />,
                 children: [
                   { index: true, element: <StudentHome /> },
+                  { path: 'courses/:courseId', element: <StudentCoursePage /> },
                   { path: 'assignments/:id', element: <StudentAssignmentDetail /> },
                   { path: 'group', element: <StudentGroup /> },
                 ],
               },
               {
-                path: '/admin',
-                element: <RequireRole role="admin" />,
+                path: '/professor',
+                element: <RequireRole role="professor" />,
                 children: [
-                  { index: true, element: <AdminOverview /> },
-                  { path: 'assignments', element: <AdminAssignments /> },
+                  { index: true, element: <ProfessorOverview /> },
+                  { path: 'courses/:courseId', element: <ProfessorCoursePage /> },
+                  { path: 'assignments', element: <ProfessorAssignments /> },
                   { path: 'assignments/new', element: <AssignmentFormPage /> },
-                  { path: 'assignments/:id', element: <AdminAssignmentDetail /> },
+                  { path: 'assignments/:id', element: <ProfessorAssignmentDetail /> },
                   { path: 'assignments/:id/edit', element: <AssignmentFormPage /> },
-                  { path: 'groups', element: <AdminGroups /> },
-                  { path: 'students', element: <AdminStudents /> },
-                  { path: 'students/:id', element: <AdminStudentDetail /> },
+                  { path: 'groups', element: <ProfessorGroups /> },
+                  { path: 'students', element: <ProfessorStudents /> },
+                  { path: 'students/:id', element: <ProfessorStudentDetail /> },
                 ],
               },
             ],

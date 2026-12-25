@@ -12,7 +12,7 @@ import { api } from '../../lib/api';
 import { serverErrorToForm } from '../../lib/formErrors';
 import { collapseWhitespace } from '../../lib/text';
 import type { AuthResponse } from '../../lib/types';
-import { paths, safeNext } from '../../routes/paths';
+import { nextForRole, paths } from '../../routes/paths';
 import { PasswordField } from './PasswordField';
 import { registerSchema, type RegisterValues } from './schemas';
 
@@ -56,7 +56,7 @@ export function RegisterPage() {
         notifyOnUnauthorized: false,
       });
       signIn(response.token, response.user);
-      navigate(safeNext(searchParams.get('next')) ?? paths.app, { replace: true });
+      navigate(nextForRole('student', searchParams.get('next')) ?? paths.app, { replace: true });
     } catch (error) {
       const mapped = serverErrorToForm(error, FIELDS);
       for (const [field, message] of Object.entries(mapped.fields)) {

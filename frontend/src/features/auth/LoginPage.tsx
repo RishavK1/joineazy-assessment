@@ -11,7 +11,7 @@ import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { api } from '../../lib/api';
 import { serverErrorToForm } from '../../lib/formErrors';
 import type { AuthResponse } from '../../lib/types';
-import { homeForRole, paths, safeNext } from '../../routes/paths';
+import { homeForRole, nextForRole, paths } from '../../routes/paths';
 import { PasswordField } from './PasswordField';
 import { loginSchema, type LoginValues } from './schemas';
 
@@ -50,9 +50,13 @@ export function LoginPage() {
         notifyOnUnauthorized: false,
       });
       signIn(response.token, response.user);
-      navigate(safeNext(searchParams.get('next')) ?? homeForRole(response.user.role), {
-        replace: true,
-      });
+      navigate(
+        nextForRole(response.user.role, searchParams.get('next')) ??
+          homeForRole(response.user.role),
+        {
+          replace: true,
+        },
+      );
     } catch (error) {
       const mapped = serverErrorToForm(error, ['email', 'password']);
       for (const [field, message] of Object.entries(mapped.fields)) {

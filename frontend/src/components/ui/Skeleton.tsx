@@ -41,7 +41,7 @@ export function SkeletonRows({ rows = 4, label = 'Loading', className }: Skeleto
   );
 }
 
-/** Layout-matched placeholder for the admin tables. */
+/** Layout-matched placeholder for the professor tables. */
 export function SkeletonTable({ rows = 6, label = 'Loading table', className }: SkeletonRowsProps) {
   return (
     <div

@@ -7,16 +7,16 @@ import { homeForRole, paths } from '../../routes/paths';
 
 const STEPS = [
   {
-    title: 'Form a group',
-    body: 'Add teammates by email or student ID.',
+    title: 'Open your courses',
+    body: 'Students see every enrolled course with a progress bar and its pending work.',
   },
   {
-    title: 'Post the work',
-    body: 'Professor sets the due date and link.',
+    title: 'Acknowledge the upload',
+    body: 'Individuals confirm for themselves. For group work, only the group leader acknowledges, and it counts for every member.',
   },
   {
-    title: 'Confirm the upload',
-    body: 'Each member confirms in two steps; the register updates.',
+    title: 'Track the register',
+    body: 'Professors post individual or group assignments per course and filter every acknowledgement by status.',
   },
 ];
 
@@ -78,11 +78,11 @@ export function LandingPage() {
                 className="font-display font-medium leading-[1.1] tracking-[-0.02em] text-ink"
                 style={{ fontSize: 'clamp(36px, 7vw, 60px)' }}
               >
-                Group work, accounted for.
+                Course work, accounted for.
               </h1>
               <p className="mt-6 max-w-prose text-lg leading-relaxed text-muted">
-                Students form groups and confirm their OneDrive uploads. Professors see every
-                group&apos;s progress in one place.
+                Students track assignments per course and acknowledge OneDrive uploads for
+                themselves or their group. Professors see every acknowledgement as it happens.
               </p>
               <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
                 {authed ? (
@@ -108,12 +108,12 @@ export function LandingPage() {
                   src="/screenshot-student-overview.png"
                   width={1280}
                   height={900}
-                  alt="Student overview in Joineazy Assignment Desk: the term summary band, a next due assignment with the group roll, and the ruled list of assignments with their due dates and statuses."
+                  alt="Student courses in Joineazy Assignment Desk: enrolled course cards with progress bars, group badges and pending counts."
                   className="h-auto w-full rounded-sm border border-border"
                   decoding="async"
                 />
                 <figcaption className="px-2 pb-1 pt-3 text-sm text-muted">
-                  Student overview with demo data.
+                  Student courses with demo data.
                 </figcaption>
               </figure>
             </div>
