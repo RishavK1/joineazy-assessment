@@ -1,4 +1,5 @@
 import { LogOut } from 'lucide-react';
+import { flushSync } from 'react-dom';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { cn } from '../../lib/cn';
@@ -80,7 +81,9 @@ export function Masthead() {
   const items = user.role === 'professor' ? professorNav : studentNav;
 
   const handleSignOut = (): void => {
-    signOut();
+    // Flush the anonymous auth state before navigating so RequireAuth can't
+    // race in and attach the previous page as a post-login `next` path.
+    flushSync(() => signOut());
     navigate('/login', { replace: true });
   };
 

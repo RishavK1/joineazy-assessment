@@ -41,7 +41,7 @@ Run the seed script (or use the live deployment) and sign in with any of these a
 | --- | --- | --- | --- |
 | Professor (CS301, CS302) | `professor@college.test` | `DemoProf!2026` | Overview, course pages, assignment CRUD, by-group/by-student monitoring, filters, groups and students directories |
 | Professor (CS303) | `arjun.verma@college.test` | `DemoProf!2026` | Shows professor scoping: only CS303 Operating Systems and its students/groups |
-| Student — group leader | `aarav.nair@college.test` | `DemoStudent!2026` | Leader of **Atlas** (CS301) and **Atlas Web** (CS302); one individual assignment still pending in CS301 |
+| Student — group leader | `aarav.nair@college.test` | `DemoStudent!2026` | Leader of **Atlas** (CS301) and **Atlas Web** (CS302); CS303 work is pending and he has no group there |
 | Student — member only | `bhavna.rao@college.test` | `DemoStudent!2026` | Member of Atlas and Atlas Web; group acknowledgements show for her, but she cannot acknowledge for the group |
 | Student — leader of Pixel | `diya.singh@college.test` | `DemoStudent!2026` | Leader of **Pixel** (CS302); can acknowledge the pending group assignment **Team landing page sprint** — it then shows as acknowledged for Eshan and Farah too |
 | Student — member of Pixel | `farah.khan@college.test` | `DemoStudent!2026` | Sees the pending Pixel group assignment with the leader-only explanation until Diya acknowledges |
